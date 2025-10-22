@@ -1,11 +1,73 @@
 import time
 import fnmatch
+import threading
+import weakref
 from pathlib import Path
 from watchdog.observers import Observer
 from watchdog.events import FileSystemEventHandler
 from .config import config, get_csv_files_pattern
 from .csv_inputs import process_csv_files, move_processed_csv_files
 from .db_outputs import DatabaseStorage
+
+# Thread-local storage for database connections
+# Note: watchdog's Observer uses a single dedicated thread for event callbacks,
+# so typically only 2 connections will be created:
+# - 1 for the main thread (initial file processing)
+# - 1 for the observer's event handler thread (ongoing file detection)
+# These connections are reused for the entire lifetime of the process.
+_thread_local = threading.local()
+
+# Global registry of all database connections (using weakref to avoid preventing GC)
+_all_connections = []
+_connections_lock = threading.Lock()
+
+
+def get_database():
+    """Get thread-local database connection.
+
+    Each thread gets its own DatabaseStorage instance to avoid
+    SQLite thread-safety issues. The connection is reused for all
+    operations within the same thread.
+
+    Returns:
+        DatabaseStorage: Thread-local database connection
+    """
+    if not hasattr(_thread_local, "database_storage"):
+        db = DatabaseStorage()
+        _thread_local.database_storage = db
+
+        # Register this connection globally for cleanup
+        with _connections_lock:
+            _all_connections.append(weakref.ref(db))
+
+        # Log connection creation for monitoring
+        thread_name = threading.current_thread().name
+        print(f"[DEBUG] Created new database connection for thread: {thread_name}")
+
+    return _thread_local.database_storage
+
+
+def cleanup_database():
+    """Cleanup the database connection for the current thread."""
+    if hasattr(_thread_local, "database_storage"):
+        _thread_local.database_storage.close()
+        delattr(_thread_local, "database_storage")
+
+
+def cleanup_all_databases():
+    """Cleanup all database connections from all threads."""
+    with _connections_lock:
+        for db_ref in _all_connections:
+            db = db_ref()  # Dereference the weak reference
+            if db is not None:
+                try:
+                    db.close()
+                except Exception as e:
+                    print(f"Warning: Error closing database connection: {e}")
+        _all_connections.clear()
+
+    # Also cleanup the current thread's connection
+    cleanup_database()
 
 
 def process_and_store_csv_files(csv_files):
@@ -26,9 +88,8 @@ def process_and_store_csv_files(csv_files):
         print("No measurements to store.")
         return False
 
-    with DatabaseStorage() as db:
-        count = db.add_measurements(measurements)
-        total_count = db.get_measurement_count()
+    count = get_database().add_measurements(measurements)
+    total_count = get_database().get_measurement_count()
 
     print(f"\nInserted {count} measurements into database")
     print(f"Total measurements in database: {total_count}")
@@ -38,7 +99,15 @@ def process_and_store_csv_files(csv_files):
 
 
 class CSVFileHandler(FileSystemEventHandler):
-    """Handler for file system events to detect new CSV files."""
+    """Handler for file system events to detect new CSV files.
+
+    Threading behavior:
+    - Watchdog calls event handlers (on_created, on_modified) from a single observer thread
+    - All file processing happens synchronously in that thread
+    - This means only ONE database connection is used for all file events
+    - Files arriving every few seconds will reuse the same connection
+    - Processing is serialized: next file waits if previous one is still being processed
+    """
 
     def __init__(self, csv_pattern, debounce_time=0.5):
         super().__init__()
@@ -160,9 +229,13 @@ def action_feed(csv_pattern, watch_mode=True, debounce_time=0.5):
     except KeyboardInterrupt:
         print("\n\nFeed action stopped by user.")
         observer.stop()
+        observer.join()
+        cleanup_all_databases()
     except Exception as e:
         print(f"\nError in feed action: {e}")
         observer.stop()
+        observer.join()
+        cleanup_all_databases()
         raise
 
     observer.join()
