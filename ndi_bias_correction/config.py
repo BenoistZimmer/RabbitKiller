@@ -3,22 +3,26 @@ from pathlib import Path
 
 config = types.SimpleNamespace(
     # Database settings
-    database_path = r"D:\Tmp\RabitKillerDB\NDI_bias_correction.sqlite",
-
+    database_path=r"D:\Tmp\RabitKillerDB\NDI_bias_correction.sqlite",
     # CSV settings
-    csv_directory = Path(r"D:\Tmp\TestInputs_unprocessed"),  # Directory containing input CSV files
-    csv_files = ["measurements.csv"],     # List of CSV files to process
-    csv_processed_directory = Path(r"D:\Tmp\TestInputs_processed"),  # Directory to move processed CSV files
-    csv_delimiter = ';',
+    csv_directory=Path(r"D:\Tmp\TestInputs_unprocessed"),
+    csv_files=[
+        "measurements.csv"
+    ],  # for when providing an explicit list of files rather than a pattern TODOBL still used?
+    csv_processed_directory=Path(
+        r"D:\Tmp\TestInputs_processed"
+    ),  # Directory to move processed CSV files
+    csv_delimiter=";",
 )
+
 
 # Helper function to get all CSV files matching a pattern
 def get_csv_files_pattern(pattern="*.csv"):
     """Get all CSV files in the input directory matching the pattern.
-    
+
     Args:
         pattern: Glob pattern for CSV files (e.g., "*.csv", "xxx*.csv")
-        
+
     Returns:
         List of Path objects for matching CSV files
     """
