@@ -21,10 +21,10 @@ def get_csv_files_pattern(pattern="*.csv"):
     """Get all CSV files in the input directory matching the pattern.
 
     Args:
-        pattern: Glob pattern for CSV files (e.g., "*.csv", "xxx*.csv")
+        pattern (str): Glob pattern for CSV files (e.g., "*.csv", "xxx*.csv")
 
     Returns:
-        List of Path objects for matching CSV files
+        list[Path]: List of Path objects for matching CSV files
     """
     csv_dir = Path(config.csv_directory)
     if not csv_dir.exists():

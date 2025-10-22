@@ -1,3 +1,4 @@
+import sqlite3
 import time
 import fnmatch
 import threading
@@ -62,7 +63,7 @@ def cleanup_all_databases():
             if db is not None:
                 try:
                     db.close()
-                except Exception as e:
+                except (sqlite3.Error, OSError) as e:
                     print(f"Warning: Error closing database connection: {e}")
         _all_connections.clear()
 
@@ -74,10 +75,10 @@ def process_and_store_csv_files(csv_files):
     """Process CSV files and store them in the database.
 
     Args:
-        csv_files: List of CSV file paths
+        csv_files (list[Path]): List of CSV file paths
 
     Returns:
-        True if files were processed successfully, False otherwise
+        bool: True if files were processed successfully, False otherwise
     """
     if not csv_files:
         return False
@@ -123,7 +124,7 @@ class CSVFileHandler(FileSystemEventHandler):
 
         file_path = Path(event.src_path)
         if fnmatch.fnmatch(file_path.name, self.csv_pattern):
-            print(f"Detected new file: {file_path.name}")
+            print(f"\nDetected new file: {file_path.name}")
             self.pending_files.add(file_path)
             self._process_pending_files()
 
@@ -155,7 +156,7 @@ class CSVFileHandler(FileSystemEventHandler):
                     files_to_process.append(file_path)
 
             if files_to_process:
-                print(f"\nProcessing {len(files_to_process)} file(s)...")
+                print(f"Processing {len(files_to_process)} file(s)...")
                 process_and_store_csv_files(files_to_process)
 
             self.pending_files.clear()
@@ -164,23 +165,23 @@ class CSVFileHandler(FileSystemEventHandler):
         """Wait until file is ready for reading (write access complete).
 
         Args:
-            file_path: Path to the file to check
-            timeout: Maximum time to wait in seconds (default: 30)
-            check_interval: Time between checks in seconds (default: 0.05)
+            file_path (Path): Path to the file to check
+            timeout (int): Maximum time to wait in seconds (default: 30)
+            check_interval (float): Time between checks in seconds (default: 0.05)
 
         Returns:
-            True if file is ready, False if timeout
+            bool: True if file is ready, False if timeout
         """
         start_time = time.time()
 
         while time.time() - start_time < timeout:
             try:
                 # Try to open file in exclusive write mode to check if it's being written
-                with open(file_path, "r+b") as f:
+                with open(file_path, "r+b"):
                     # File is accessible for reading/writing, so transfer is complete
                     return True
-            except (IOError, OSError, PermissionError):
-                # File is still being written or not accessible yet
+            except OSError:
+                # File is still being written or not accessible yet (includes PermissionError)
                 time.sleep(check_interval)
 
         print(f"Warning: Timeout waiting for file to be ready: {file_path.name}")
@@ -191,9 +192,9 @@ def action_feed(csv_pattern, watch_mode=True, debounce_time=0.5):
     """Feed CSV data into the database continuously.
 
     Args:
-        csv_pattern: Glob pattern for CSV files (e.g., '*.csv', 'xxx*.csv')
-        watch_mode: If True, continuously monitor for new files. If False, process once and exit.
-        debounce_time: Seconds to wait after file detection before processing (default: 0.5)
+        csv_pattern (str): Glob pattern for CSV files (e.g., '*.csv', 'xxx*.csv')
+        watch_mode (bool): If True, continuously monitor for new files. If False, process once
+        debounce_time (float): Seconds to wait after file detection before processing (default: 0.5)
     """
     print(f"Starting feed action in {'watch' if watch_mode else 'single-run'} mode...")
     print(f"Monitoring pattern: {csv_pattern}")
@@ -228,14 +229,10 @@ def action_feed(csv_pattern, watch_mode=True, debounce_time=0.5):
             time.sleep(1)  # Keep the main thread alive
     except KeyboardInterrupt:
         print("\n\nFeed action stopped by user.")
-        observer.stop()
-        observer.join()
-        cleanup_all_databases()
-    except Exception as e:
+    except (OSError, RuntimeError) as e:
         print(f"\nError in feed action: {e}")
+        raise
+    finally:
         observer.stop()
         observer.join()
         cleanup_all_databases()
-        raise
-
-    observer.join()

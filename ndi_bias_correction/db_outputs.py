@@ -42,12 +42,12 @@ class DatabaseStorage:
         """Add measurements to the database.
 
         Args:
-            measurements: List of measurement dictionaries with keys:
+            measurements (list[dict]): List of measurement dictionaries with keys:
                 xNdi, yNdi, zNdi, RNdi, TNdi, LNdi,
                 xTarget, yTarget, zTarget, RTarget, TTarget, LTarget, loss
 
         Returns:
-            Number of measurements inserted
+            int: Number of measurements inserted
         """
         insert_sql = """
         INSERT INTO plate_tests_data (
@@ -91,10 +91,10 @@ class DatabaseStorage:
         """Get all measurements for a specific frame_id.
 
         Args:
-            frame_id: Test identifier
+            frame_id (int): Test identifier
 
         Returns:
-            List of measurement dictionaries
+            list[dict]: List of measurement dictionaries
         """
         query = """
         SELECT frame_id, 
