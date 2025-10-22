@@ -1,0 +1,9 @@
+# Core dependencies for CSV ingestion
+watchdog>=3.0.0  # File system event monitoring for efficient CSV detection
+
+# Future dependencies for neural network training
+# torch>=2.0.0
+# numpy>=1.24.0
+
+black==25.1.0
+pylint==3.3.6

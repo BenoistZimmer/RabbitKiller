@@ -1,0 +1,30 @@
+include:
+  - component: $CI_SERVER_HOST/devops/ci-cd-templates/gitversion/gitversion@2.0.6
+  - component: $CI_SERVER_HOST/devops/ci-cd-templates/changelog/changelog@2.0.0
+    inputs:
+      stage: doc
+      CURRENT_VERSION: $GitVersion_SemVer
+      TEMPLATE_PATH: .gitlab/zb.template.toml
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == 'merge_request_event' && $CI_MERGE_REQUEST_TITLE !~ /Draft:/
+    - if: $CI_COMMIT_TAG
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+stages:
+  - build
+  - test
+  - doc
+
+check-format:
+  stage: .pre
+  tags: ["windows-docker", "cpu"]
+  image: registry.eur.zimmer.com/devops/docker/windows/win-base:1.0.0
+  variables:
+    WORKSPACE: $CI_PROJECT_DIR
+  script:
+    - python -m pip install --upgrade pip
+    - python -m pip install -r requirements.txt
+    - python -m black --check ${WORKSPACE}
+    - python -m pylint --ignore-patterns "venv-*" --recursive y --fail-under 9.0 -j0 ${WORKSPACE}

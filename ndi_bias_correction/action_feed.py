@@ -1,0 +1,168 @@
+import time
+import fnmatch
+from pathlib import Path
+from watchdog.observers import Observer
+from watchdog.events import FileSystemEventHandler
+from .config import config, get_csv_files_pattern
+from .csv_inputs import process_csv_files, move_processed_csv_files
+from .db_outputs import DatabaseStorage
+
+
+def process_and_store_csv_files(csv_files):
+    """Process CSV files and store them in the database.
+    
+    Args:
+        csv_files: List of CSV file paths
+        
+    Returns:
+        True if files were processed successfully, False otherwise
+    """
+    if not csv_files:
+        return False
+    
+    measurements = process_csv_files(csv_files)
+    
+    if not measurements:
+        print("No measurements to store.")
+        return False
+    
+    with DatabaseStorage() as db:
+        count = db.add_measurements(measurements)
+        total_count = db.get_measurement_count()
+    
+    print(f"\nInserted {count} measurements into database")
+    print(f"Total measurements in database: {total_count}")
+    
+    move_processed_csv_files(csv_files)
+    return True
+
+
+class CSVFileHandler(FileSystemEventHandler):
+    """Handler for file system events to detect new CSV files."""
+    
+    def __init__(self, csv_pattern, debounce_time=0.5):
+        super().__init__()
+        self.csv_pattern = csv_pattern
+        self.debounce_time = debounce_time
+        self.pending_files = set()
+        self.last_check_time = 0
+    
+    def on_created(self, event):
+        """Called when a file is created."""
+        if event.is_directory:
+            return
+        
+        file_path = Path(event.src_path)
+        if fnmatch.fnmatch(file_path.name, self.csv_pattern):
+            print(f"Detected new file: {file_path.name}")
+            self.pending_files.add(file_path)
+            self._process_pending_files()
+    
+    def on_modified(self, event):
+        """Called when a file is modified (e.g., write completion)."""
+        if event.is_directory:
+            return
+        
+        file_path = Path(event.src_path)
+        if fnmatch.fnmatch(file_path.name, self.csv_pattern):
+            self.pending_files.add(file_path)
+            self._process_pending_files()
+    
+    def _process_pending_files(self):
+        """Process pending files after debounce period."""
+        current_time = time.time()
+        
+        # Debounce: only process if enough time has passed since last check
+        if current_time - self.last_check_time < self.debounce_time:
+            return
+        
+        self.last_check_time = current_time
+        
+        if self.pending_files:
+            # Wait for write access to each file (ensures network transfer is complete)
+            files_to_process = []
+            for file_path in self.pending_files:
+                if file_path.exists() and self._wait_for_file_ready(file_path):
+                    files_to_process.append(file_path)
+            
+            if files_to_process:
+                print(f"\nProcessing {len(files_to_process)} file(s)...")
+                process_and_store_csv_files(files_to_process)
+            
+            self.pending_files.clear()
+    
+    def _wait_for_file_ready(self, file_path, timeout=30, check_interval=0.05):
+        """Wait until file is ready for reading (write access complete).
+        
+        Args:
+            file_path: Path to the file to check
+            timeout: Maximum time to wait in seconds (default: 30)
+            check_interval: Time between checks in seconds (default: 0.05)
+            
+        Returns:
+            True if file is ready, False if timeout
+        """
+        start_time = time.time()
+        
+        while time.time() - start_time < timeout:
+            try:
+                # Try to open file in exclusive write mode to check if it's being written
+                with open(file_path, 'r+b') as f:
+                    # File is accessible for reading/writing, so transfer is complete
+                    return True
+            except (IOError, OSError, PermissionError):
+                # File is still being written or not accessible yet
+                time.sleep(check_interval)
+        
+        print(f"Warning: Timeout waiting for file to be ready: {file_path.name}")
+        return False
+
+
+def action_feed(csv_pattern, watch_mode=True, debounce_time=0.5):
+    """Feed CSV data into the database continuously.
+    
+    Args:
+        csv_pattern: Glob pattern for CSV files (e.g., '*.csv', 'xxx*.csv')
+        watch_mode: If True, continuously monitor for new files. If False, process once and exit.
+        debounce_time: Seconds to wait after file detection before processing (default: 0.5)
+    """
+    print(f"Starting feed action in {'watch' if watch_mode else 'single-run'} mode...")
+    print(f"Monitoring pattern: {csv_pattern}")
+    
+    # Process any existing files first
+    csv_files = get_csv_files_pattern(csv_pattern)
+    if csv_files:
+        print(f"\nFound {len(csv_files)} existing CSV file(s) to process:")
+        for f in csv_files:
+            print(f"  - {f.name}")
+        process_and_store_csv_files(csv_files)
+    else:
+        print(f"No existing CSV files found matching pattern '{csv_pattern}'")
+    
+    # Exit if not in watch mode
+    if not watch_mode:
+        print("\nSingle-run mode: exiting.")
+        return
+    
+    # Set up file system watcher
+    print(f"\nWatching directory: {config.csv_directory}")
+    print(f"Debounce time: {debounce_time} seconds")
+    print("Press Ctrl+C to stop.\n")
+    
+    event_handler = CSVFileHandler(csv_pattern, debounce_time)
+    observer = Observer()
+    observer.schedule(event_handler, str(config.csv_directory), recursive=False)
+    observer.start()
+    
+    try:
+        while True:
+            time.sleep(1)  # Keep the main thread alive
+    except KeyboardInterrupt:
+        print("\n\nFeed action stopped by user.")
+        observer.stop()
+    except Exception as e:
+        print(f"\nError in feed action: {e}")
+        observer.stop()
+        raise
+    
+    observer.join()
