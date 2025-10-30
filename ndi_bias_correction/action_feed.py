@@ -214,24 +214,34 @@ def action_feed(csv_pattern, watch_mode=True, debounce_time=0.5):
         print("\nSingle-run mode: exiting.")
         return
 
-    watch_dir = Path(config.csv_directory)
+    # Ensure both watch and processed directories exist
+    watch_dir = Path(config.csv_directory).resolve()
+    processed_dir = Path(config.csv_processed_directory).resolve()
+
+    print("\nEnsuring directories exist:")
+    print(f"  Watch directory: {watch_dir}")
+    print(f"  Processed directory: {processed_dir}")
+
     if not watch_dir.exists():
-        print(f"\nError: Watch directory does not exist: {watch_dir}")
-        print("Creating the directory...")
+        print("  Creating watch directory...")
         watch_dir.mkdir(parents=True, exist_ok=True)
-    
+
     if not watch_dir.is_dir():
         print(f"\nError: Path is not a directory: {watch_dir}")
         return
 
+    if not processed_dir.exists():
+        print("  Creating processed directory...")
+        processed_dir.mkdir(parents=True, exist_ok=True)
+
     # Set up file system watcher
-    print(f"\nWatching directory: {config.csv_directory}")
+    print(f"\nWatching directory: {watch_dir}")
     print(f"Debounce time: {debounce_time} seconds")
     print("Press Ctrl+C to stop.\n")
 
     event_handler = CSVFileHandler(csv_pattern, debounce_time)
     observer = Observer()
-    observer.schedule(event_handler, str(config.csv_directory), recursive=False)
+    observer.schedule(event_handler, str(watch_dir), recursive=False)
     observer.start()
 
     try:

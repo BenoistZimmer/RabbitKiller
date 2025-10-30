@@ -1,18 +1,28 @@
 import types
 from pathlib import Path
 
+_home = Path.home()
+_base_dir = _home / "benoist_rabbit_killer"
+
 config = types.SimpleNamespace(
     # Database settings
-    database_path=r"D:\Tmp\RabitKillerDB\NDI_bias_correction.sqlite",
+    database_path=_base_dir / "NDI_bias_correction.sqlite",
     # CSV settings
-    csv_directory=Path(r"D:\Tmp\TestInputs_unprocessed"),
-    csv_files=[
-        "measurements.csv"
-    ],  # for when providing an explicit list of files rather than a pattern TODOBL still used?
-    csv_processed_directory=Path(
-        r"D:\Tmp\TestInputs_processed"
-    ),  # Directory to move processed CSV files
+    csv_directory=_base_dir / "TestInputs_unprocessed",
+    # for when providing an explicit list of files rather than a pattern TODOBL still used?
+    csv_files=["measurements.csv"],
+    csv_processed_directory=_base_dir / "TestInputs_processed",
     csv_delimiter=";",
+    # Neural network settings
+    num_layers=3,  # Number of hidden layers in the fully connected network
+    neurons_per_layer=128,  # Number of neurons in each hidden layer
+    learning_rate=0.001,  # Learning rate for optimizer
+    batch_size=32,  # Batch size for training
+    num_epochs=100,  # Number of training epochs
+    device="cuda",  # Device to train on: 'cpu' or 'cuda'
+    model_save_path=_base_dir / "models",  # Directory to save trained models
+    validation_split=0.2,  # Fraction of data to use for validation
+    save_every=10,  # Save model checkpoint every N epochs
 )
 
 

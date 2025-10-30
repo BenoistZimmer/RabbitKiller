@@ -50,11 +50,15 @@ required_cols = [
 def ingest_csv(csv_path):
     """Ingest a single CSV file containing NDI measurements.
 
-    Expected CSV columns:
-    - frame_id: Batch identifier
-    - xNdi, yNdi, zNdi, RNdi, TNdi, LNdi: Field method measurements
-    - xTarget, yTarget, zTarget, RTarget, TTarget, LTarget: Reference method measurements
-    - loss: Error metric
+    Expected CSV columns are defined in input_col_names:
+    - Timestamp, RMS, Visibility
+    - Raw position: raw_pos.x/y/z(mm)
+    - Raw rotation: raw_rot.u/v/w(rad)
+    - Face number: face_num
+    - Marker positions: marker1/2/3.x/y/z(mm)
+    - Witness transform: 5spheres-ForS3-05Feb25_witness_inSIZE_Tx/Ty/Tz/Rz/Ry/Rx
+    - Segments: segment12, segment23, segment13
+    - Angles: angle marker1/2/3/sensor1/2(deg)
 
     Args:
         csv_path (Path): Path to the CSV file
