@@ -2,8 +2,8 @@ import sqlite3
 from pathlib import Path
 from .config import config
 
-# TODO: the link between db columns and input_col_names is not very satisfactory
-from .csv_inputs import input_col_names
+# TODO: the link between db columns and required_cols is not very satisfactory
+from .csv_inputs import required_cols
 
 
 class DatabaseStorage:
@@ -18,23 +18,13 @@ class DatabaseStorage:
 
     def _create_tables(self):
         """Create the database schema if it doesn't exist."""
-        create_table_sql = """
-        CREATE TABLE IF NOT EXISTS plate_tests_data (
-            xNdi REAL,
-            yNdi REAL,
-            zNdi REAL,
-            RNdi REAL,
-            TNdi REAL,
-            LNdi REAL,
-            xTarget REAL,
-            yTarget REAL,
-            zTarget REAL,
-            RTarget REAL,
-            TTarget REAL,
-            LTarget REAL,
-            loss REAL
+        create_table_sql = (
+            """
+        CREATE TABLE IF NOT EXISTS plate_tests_data ("""
+            + ",\r\n".join(["'" + col + "' REAL" for col in required_cols])
+            + ")"
         )
-        """
+
         with self.cnx:
             self.cnx.execute(create_table_sql)
 
@@ -42,24 +32,23 @@ class DatabaseStorage:
         """Add measurements to the database.
 
         Args:
-            measurements (list[dict]): List of measurement dictionaries with keys:
-                xNdi, yNdi, zNdi, RNdi, TNdi, LNdi,
-                xTarget, yTarget, zTarget, RTarget, TTarget, LTarget, loss
+            measurements (list[dict]): List of measurement dictionaries
 
         Returns:
             int: Number of measurements inserted
         """
-        insert_sql = """
-        INSERT INTO plate_tests_data (
-            xNdi, yNdi, zNdi, RNdi, TNdi, LNdi,
-            xTarget, yTarget, zTarget, RTarget, TTarget, LTarget,
-            loss
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """
+        insert_sql = (
+            """
+        INSERT INTO plate_tests_data ("""
+            + ", ".join(["'" + col + "'" for col in required_cols])
+            + ") VALUES ("
+            + "?," * (len(required_cols) - 1)
+            + "?)"
+        )
 
         rows = []
         for m in measurements:
-            row = [m[key] for key in input_col_names[1:]]
+            row = [m[key] for key in required_cols]
             rows.append(row)
 
         with self.cnx:

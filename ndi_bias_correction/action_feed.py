@@ -214,6 +214,16 @@ def action_feed(csv_pattern, watch_mode=True, debounce_time=0.5):
         print("\nSingle-run mode: exiting.")
         return
 
+    watch_dir = Path(config.csv_directory)
+    if not watch_dir.exists():
+        print(f"\nError: Watch directory does not exist: {watch_dir}")
+        print("Creating the directory...")
+        watch_dir.mkdir(parents=True, exist_ok=True)
+    
+    if not watch_dir.is_dir():
+        print(f"\nError: Path is not a directory: {watch_dir}")
+        return
+
     # Set up file system watcher
     print(f"\nWatching directory: {config.csv_directory}")
     print(f"Debounce time: {debounce_time} seconds")
