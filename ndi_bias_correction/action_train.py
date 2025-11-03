@@ -13,7 +13,9 @@ from torch import nn, optim
 
 from ndi_bias_correction.config import config
 from ndi_bias_correction.dataset import NDIDataset, create_batch_generator
-from ndi_bias_correction.model import BiasCorrectionNetwork, save_model
+from ndi_bias_correction.model import BiasCorrectionNetwork
+from ndi_bias_correction.loss import RigidTransformConsistencyLoss
+from ndi_bias_correction.geometrics import quaternion_average
 
 
 def train_epoch(
@@ -22,22 +24,23 @@ def train_epoch(
     optimizer: optim.Optimizer,
     criterion: nn.Module,
     batch_size: int,
-) -> float:
+) -> tuple[float, dict]:
     """Train the model for one epoch.
 
     Args:
         model: Neural network model
         train_dataset: Training dataset (data already on correct device)
         optimizer: Optimizer for training
-        criterion: Loss function
+        criterion: Loss function (may return tuple of (loss, metrics))
         batch_size: Batch size for training
 
     Returns:
-        Average training loss for the epoch
+        Tuple of (average_loss, aggregated_metrics_dict)
     """
     model.train()
     total_loss = 0.0
     num_batches = 0
+    accumulated_metrics = {}
 
     for inputs, targets in create_batch_generator(
         train_dataset, batch_size, shuffle=True
@@ -49,7 +52,23 @@ def train_epoch(
 
         # Forward pass
         outputs = model(inputs)
-        loss = criterion(outputs, targets)
+
+        # TODO: Update dataset to provide T2 (5spheres in size3 frame) alongside inputs/targets
+        # For now, using targets as placeholder for T2
+        # Expected signature: criterion(predictions, t2_measured, targets_optional)
+        t2_measured = targets  # PLACEHOLDER: Should be actual T2 from database
+
+        # Loss function may return (loss, metrics) or just loss
+        loss_result = criterion(outputs, t2_measured, targets)
+        if isinstance(loss_result, tuple):
+            loss, metrics = loss_result
+            # Accumulate metrics
+            for key, value in metrics.items():
+                if key not in accumulated_metrics:
+                    accumulated_metrics[key] = 0.0
+                accumulated_metrics[key] += value
+        else:
+            loss = loss_result
 
         # Backward pass and optimization
         loss.backward()
@@ -59,26 +78,35 @@ def train_epoch(
         num_batches += 1
 
     avg_loss = total_loss / num_batches if num_batches > 0 else 0.0
-    return avg_loss
+
+    # Average accumulated metrics
+    avg_metrics = (
+        {key: value / num_batches for key, value in accumulated_metrics.items()}
+        if num_batches > 0
+        else {}
+    )
+
+    return avg_loss, avg_metrics
 
 
 def validate(
     model: nn.Module, val_dataset: NDIDataset, criterion: nn.Module, batch_size: int
-) -> float:
+) -> tuple[float, dict]:
     """Validate the model.
 
     Args:
         model: Neural network model
         val_dataset: Validation dataset (data already on correct device)
-        criterion: Loss function
+        criterion: Loss function (may return tuple of (loss, metrics))
         batch_size: Batch size for validation
 
     Returns:
-        Average validation loss
+        Tuple of (average_loss, aggregated_metrics_dict)
     """
     model.eval()
     total_loss = 0.0
     num_batches = 0
+    accumulated_metrics = {}
 
     with torch.no_grad():
         for inputs, targets in create_batch_generator(
@@ -88,13 +116,36 @@ def validate(
 
             # Forward pass
             outputs = model(inputs)
-            loss = criterion(outputs, targets)
+
+            # TODO: Update dataset to provide T2 (5spheres in size3 frame) alongside inputs/targets
+            # For now, using targets as placeholder for T2
+            t2_measured = targets  # PLACEHOLDER: Should be actual T2 from database
+
+            # Loss function may return (loss, metrics) or just loss
+            loss_result = criterion(outputs, t2_measured, targets)
+            if isinstance(loss_result, tuple):
+                loss, metrics = loss_result
+                # Accumulate metrics
+                for key, value in metrics.items():
+                    if key not in accumulated_metrics:
+                        accumulated_metrics[key] = 0.0
+                    accumulated_metrics[key] += value
+            else:
+                loss = loss_result
 
             total_loss += loss.item()
             num_batches += 1
 
     avg_loss = total_loss / num_batches if num_batches > 0 else 0.0
-    return avg_loss
+
+    # Average accumulated metrics
+    avg_metrics = (
+        {key: value / num_batches for key, value in accumulated_metrics.items()}
+        if num_batches > 0
+        else {}
+    )
+
+    return avg_loss, avg_metrics
 
 
 def action_train(
@@ -148,14 +199,14 @@ def action_train(
 
     # Determine input/output sizes from the dataset
     input_size = train_dataset.inputs.shape[1]
-    output_size = train_dataset.targets.shape[1]
-    print(f"Network architecture: {input_size} inputs -> {output_size} outputs")
+    output_size = 7  # 3 translation + 4 quaternion (Tx, Ty, Tz, Qw, Qx, Qy, Qz)
+    print(
+        f"Network architecture: {input_size} inputs -> {output_size} outputs (3 trans + 4 quat)"
+    )
 
     # Create model
     print("Creating model...")
     model = BiasCorrectionNetwork(
-        num_layers=config.num_layers,
-        neurons_per_layer=config.neurons_per_layer,
         input_size=input_size,
         output_size=output_size,
     )
@@ -163,9 +214,41 @@ def action_train(
     print(model.get_architecture_summary())
     print()
 
+    # Compute average T2 (spheres in size3 frame) from entire dataset
+    print("Computing average T2 (rigid transform: 5-spheres in size3 frame)...")
+
+    # TODO: Need to update dataset to include T2 columns (5spheres transform in size3 frame)
+    # Expected columns in database: 5spheres-ForS3-05Feb25_witness_inSIZE_Tx/Ty/Tz/Qw/Qx/Qy/Qz
+
+    # PLACEHOLDER: This assumes targets contain T2 data [Tx, Ty, Tz, Qw, Qx, Qy, Qz]
+    # In reality, need to load T2 separately from database
+    all_t2 = torch.cat(
+        [train_dataset.targets, val_dataset.targets], dim=0
+    )  # TODO: Load actual T2 data
+
+    # Average translation (simple mean)
+    avg_t2_trans = all_t2[:, :3].mean(dim=0)
+
+    # Average rotation (quaternion averaging using eigenvalue method)
+    all_t2_quats = all_t2[:, 3:7]  # Quaternions [Qw, Qx, Qy, Qz]
+    avg_t2_quat = quaternion_average(all_t2_quats)
+
+    print(
+        f"  Average T2 translation: [{avg_t2_trans[0]:.2f}, {avg_t2_trans[1]:.2f}, {avg_t2_trans[2]:.2f}] mm"
+    )
+    print(
+        f"  Average T2 quaternion: [{avg_t2_quat[0]:.4f}, {avg_t2_quat[1]:.4f}, {avg_t2_quat[2]:.4f}, {avg_t2_quat[3]:.4f}]"
+    )
+    print()
+
     # Setup loss function and optimizer
-    criterion = nn.MSELoss()  # Mean Squared Error for regression
+    print("Loss function: RigidTransformConsistencyLoss")
+    criterion = RigidTransformConsistencyLoss(
+        avg_t2_trans=avg_t2_trans, avg_t2_quat=avg_t2_quat
+    )
+
     optimizer = optim.Adam(model.parameters(), lr=learning_rate)
+    print()
 
     # Setup model saving directory
     model_dir = Path(config.model_save_path)
@@ -185,10 +268,12 @@ def action_train(
 
     for epoch in range(1, num_epochs + 1):
         # Train for one epoch
-        train_loss = train_epoch(model, train_dataset, optimizer, criterion, batch_size)
+        train_loss, _ = train_epoch(
+            model, train_dataset, optimizer, criterion, batch_size
+        )
 
         # Validate
-        val_loss = validate(model, val_dataset, criterion, batch_size)
+        val_loss, val_metrics = validate(model, val_dataset, criterion, batch_size)
 
         # Print progress
         print(
@@ -197,22 +282,29 @@ def action_train(
             f"Val Loss: {val_loss:.6f}"
         )
 
+        # Print detailed metrics if available
+        if val_metrics:
+            print(
+                f"  Transform Deviation: {val_metrics['transform_deviation']:.3f}mm | "
+                f"Target Transform Deviation: {val_metrics['target_transform_deviation']:.3f}mm"
+            )
+
         # Save best model
         if val_loss < best_val_loss:
             best_val_loss = val_loss
             best_model_path = model_dir / f"{model_name}_best.pth"
-            save_model(model, str(best_model_path))
+            model.save(str(best_model_path))
             print(f"  → Saved best model (val_loss: {val_loss:.6f})")
 
         # Save checkpoint periodically
         if epoch % save_every == 0:
             checkpoint_path = model_dir / f"{model_name}_epoch{epoch}.pth"
-            save_model(model, str(checkpoint_path))
+            model.save(str(checkpoint_path))
             print(f"  → Saved checkpoint at epoch {epoch}")
 
     # Save final model
     final_model_path = model_dir / f"{model_name}_final.pth"
-    save_model(model, str(final_model_path))
+    model.save(str(final_model_path))
 
     print()
     print("=" * 60)

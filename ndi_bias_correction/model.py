@@ -25,23 +25,17 @@ class BiasCorrectionNetwork(nn.Module):
 
     def __init__(
         self,
-        num_layers: int = None,
-        neurons_per_layer: int = None,
         input_size: int = None,
-        output_size: int = 6,
+        output_size: int = 7,
     ):
         """Initialize the network.
 
         Args:
-            num_layers: Number of hidden layers (default: from config)
-            neurons_per_layer: Number of neurons in each hidden layer (default: from config)
             input_size: Number of input features (determined from data if None)
             output_size: Number of output targets (default: 6 for witness transform)
         """
         super().__init__()
 
-        self.num_layers = num_layers or config.num_layers
-        self.neurons_per_layer = neurons_per_layer or config.neurons_per_layer
         self.input_size = input_size  # Will be set dynamically from dataset
         self.output_size = output_size
 
@@ -49,16 +43,16 @@ class BiasCorrectionNetwork(nn.Module):
         layers = []
 
         # Input layer
-        layers.append(nn.Linear(input_size, self.neurons_per_layer))
+        layers.append(nn.Linear(input_size, config.neurons_per_layer))
         layers.append(nn.ReLU())
 
         # Hidden layers
-        for _ in range(self.num_layers - 1):
-            layers.append(nn.Linear(self.neurons_per_layer, self.neurons_per_layer))
+        for _ in range(config.num_layers - 1):
+            layers.append(nn.Linear(config.neurons_per_layer, config.neurons_per_layer))
             layers.append(nn.ReLU())
 
         # Output layer (no activation - regression task)
-        layers.append(nn.Linear(self.neurons_per_layer, output_size))
+        layers.append(nn.Linear(config.neurons_per_layer, output_size))
 
         # Combine into sequential model
         self.network = nn.Sequential(*layers)
@@ -77,16 +71,31 @@ class BiasCorrectionNetwork(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Forward pass through the network.
 
+        TODO: precise here input size after the dataset is fixed
         Args:
-            x: Input tensor of shape (batch_size, 6)
+            x: Input tensor of shape (batch_size, input_size)
 
         Returns:
-            Output tensor of shape (batch_size, 6)
+            Output tensor of shape (batch_size, 7) - [Tx, Ty, Tz, Qw, Qx, Qy, Qz]
+            Quaternion is normalized to unit length.
         """
-        return self.network(x)
+        output = self.network(x)
+
+        # Split into translation and quaternion
+        translation = output[:, :3]
+        quaternion = output[:, 3:]
+
+        # Normalize quaternion to unit length
+        quat_norm = torch.norm(quaternion, dim=1, keepdim=True)
+        quaternion_normalized = quaternion / (
+            quat_norm + config.eps_model
+        )  # Add epsilon to avoid division by zero
+
+        # Concatenate back
+        return torch.cat([translation, quaternion_normalized], dim=1)
 
     def get_architecture_summary(self) -> str:
-        """Get a string summary of the network architecture.
+        """Get a string summary of the network architecture to print it at startup.
 
         Returns:
             String describing the network architecture
@@ -94,8 +103,8 @@ class BiasCorrectionNetwork(nn.Module):
         summary = [
             "BiasCorrection Network Architecture:",
             f"  Input size: {self.input_size}",
-            f"  Hidden layers: {self.num_layers}",
-            f"  Neurons per layer: {self.neurons_per_layer}",
+            f"  Hidden layers: {config.num_layers}",
+            f"  Neurons per layer: {config.neurons_per_layer}",
             f"  Output size: {self.output_size}",
             f"  Total parameters: {self.count_parameters():,}",
         ]
@@ -109,71 +118,43 @@ class BiasCorrectionNetwork(nn.Module):
         """
         return sum(p.numel() for p in self.parameters() if p.requires_grad)
 
+    def save(self, filepath: str):
+        """Save model weights to file.
 
-def create_model(
-    num_layers: int = None, neurons_per_layer: int = None, device: str = None
-) -> BiasCorrectionNetwork:
-    """Create and initialize a BiasCorrectionNetwork model.
+        Args:
+            filepath: Path to save the model
+        """
+        torch.save(
+            {
+                "model_state_dict": self.state_dict(),
+                "input_size": self.input_size,
+                "output_size": self.output_size,
+            },
+            filepath,
+        )
+        print(f"Model saved to {filepath}")
 
-    Args:
-        num_layers: Number of hidden layers (default: from config)
-        neurons_per_layer: Number of neurons per layer (default: from config)
-        device: Device to place model on - 'cpu' or 'cuda' (default: from config)
+    @classmethod
+    def load(cls, filepath: str, device: str = None) -> "BiasCorrectionNetwork":
+        """Load model weights from file.
 
-    Returns:
-        Initialized BiasCorrectionNetwork model
-    """
-    device = device or config.device
-    model = BiasCorrectionNetwork(num_layers, neurons_per_layer)
-    model = model.to(device)
+        Args:
+            filepath: Path to the saved model
+            device: Device to load model on - 'cpu' or 'cuda' (default: from config)
 
-    print(model.get_architecture_summary())
+        Returns:
+            Loaded BiasCorrectionNetwork model
+        """
+        device = device or config.device
+        checkpoint = torch.load(filepath, map_location=device)
 
-    return model
+        model = cls(
+            input_size=checkpoint["input_size"],
+            output_size=checkpoint["output_size"],
+        )
+        model.load_state_dict(checkpoint["model_state_dict"])
+        model = model.to(device)
+        model.eval()
 
-
-def save_model(model: BiasCorrectionNetwork, filepath: str):
-    """Save model weights to file.
-
-    Args:
-        model: Model to save
-        filepath: Path to save the model
-    """
-    torch.save(
-        {
-            "model_state_dict": model.state_dict(),
-            "num_layers": model.num_layers,
-            "neurons_per_layer": model.neurons_per_layer,
-            "input_size": model.input_size,
-            "output_size": model.output_size,
-        },
-        filepath,
-    )
-    print(f"Model saved to {filepath}")
-
-
-def load_model(filepath: str, device: str = None) -> BiasCorrectionNetwork:
-    """Load model weights from file.
-
-    Args:
-        filepath: Path to the saved model
-        device: Device to load model on - 'cpu' or 'cuda' (default: from config)
-
-    Returns:
-        Loaded BiasCorrectionNetwork model
-    """
-    device = device or config.device
-    checkpoint = torch.load(filepath, map_location=device)
-
-    model = BiasCorrectionNetwork(
-        num_layers=checkpoint["num_layers"],
-        neurons_per_layer=checkpoint["neurons_per_layer"],
-        input_size=checkpoint["input_size"],
-        output_size=checkpoint["output_size"],
-    )
-    model.load_state_dict(checkpoint["model_state_dict"])
-    model = model.to(device)
-    model.eval()
-
-    print(f"Model loaded from {filepath}")
-    return model
+        print(f"Model loaded from {filepath}")
+        return model

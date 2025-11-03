@@ -19,10 +19,12 @@ config = types.SimpleNamespace(
     learning_rate=0.001,  # Learning rate for optimizer
     batch_size=32,  # Batch size for training
     num_epochs=100,  # Number of training epochs
-    device="cuda",  # Device to train on: 'cpu' or 'cuda'
+    device="cpu",  # Device to train on: 'cpu' or 'cuda'
     model_save_path=_base_dir / "models",  # Directory to save trained models
     validation_split=0.2,  # Fraction of data to use for validation
     save_every=10,  # Save model checkpoint every N epochs
+    # various epsilons to avoid divisions by 0
+    eps_model=1e-8,
 )
 
 

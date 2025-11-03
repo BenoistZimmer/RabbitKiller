@@ -27,9 +27,10 @@ input_col_names = [
     "5spheres-ForS3-05Feb25_witness_inSIZE_Tx",
     "5spheres-ForS3-05Feb25_witness_inSIZE_Ty",
     "5spheres-ForS3-05Feb25_witness_inSIZE_Tz",
-    "5spheres-ForS3-05Feb25_witness_inSIZE_Rz",
-    "5spheres-ForS3-05Feb25_witness_inSIZE_Ry",
-    "5spheres-ForS3-05Feb25_witness_inSIZE_Rx",
+    "5spheres-ForS3-05Feb25_witness_inSIZE_Qw",
+    "5spheres-ForS3-05Feb25_witness_inSIZE_Qx",
+    "5spheres-ForS3-05Feb25_witness_inSIZE_Qy",
+    "5spheres-ForS3-05Feb25_witness_inSIZE_Qz",
     "segment12",
     "segment23",
     "segment13",
@@ -56,7 +57,7 @@ def ingest_csv(csv_path):
     - Raw rotation: raw_rot.u/v/w(rad)
     - Face number: face_num
     - Marker positions: marker1/2/3.x/y/z(mm)
-    - Witness transform: 5spheres-ForS3-05Feb25_witness_inSIZE_Tx/Ty/Tz/Rz/Ry/Rx
+    - Witness transform: 5spheres-ForS3-05Feb25_witness_inSIZE_Tx/Ty/Tz/Qw/Qx/Qy/Qz (translation + quaternion)
     - Segments: segment12, segment23, segment13
     - Angles: angle marker1/2/3/sensor1/2(deg)
 

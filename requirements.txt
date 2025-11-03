@@ -1,9 +1,9 @@
 # Core dependencies for CSV ingestion
 watchdog>=3.0.0  # File system event monitoring for efficient CSV detection
 
-# Future dependencies for neural network training
-# torch>=2.0.0
-# numpy>=1.24.0
+# Neural network training dependencies
+torch>=2.0.0  # PyTorch for neural network training (includes all necessary array operations)
 
-black==25.1.0
-pylint==3.3.6
+# Development tools
+black==25.1.0  # Code formatter
+pylint==3.3.6  # Code linter
