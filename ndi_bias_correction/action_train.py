@@ -10,9 +10,10 @@ from datetime import datetime
 import math
 import torch
 from torch import nn, optim
+from torch.utils.data import DataLoader
 
 from ndi_bias_correction.config import config
-from ndi_bias_correction.dataset import NDIDataset, create_batch_generator
+from ndi_bias_correction.dataset import NDIDataset
 from ndi_bias_correction.model import BiasCorrectionNetwork
 from ndi_bias_correction.loss import RigidTransformConsistencyLoss
 from ndi_bias_correction.geometrics import quaternion_average
@@ -20,85 +21,73 @@ from ndi_bias_correction.geometrics import quaternion_average
 
 def train_epoch(
     model: nn.Module,
-    train_dataset: NDIDataset,
+    train_loader: DataLoader,
     optimizer: optim.Optimizer,
     criterion: nn.Module,
-    batch_size: int,
+    scaler: torch.amp.GradScaler,
 ) -> tuple[float, dict]:
     """Train the model for one epoch.
 
     Args:
         model: Neural network model
-        train_dataset: Training dataset (data already on correct device)
+        train_loader: DataLoader for training data (handles batching and shuffling)
         optimizer: Optimizer for training
         criterion: Loss function (may return tuple of (loss, metrics))
-        batch_size: Batch size for training
+        scaler: Gradient scaler for mixed precision training
 
     Returns:
         Tuple of (average_loss, aggregated_metrics_dict)
     """
     model.train()
-    total_loss = 0.0
+    total_loss_tensor = torch.tensor(0.0, device=next(model.parameters()).device)
     num_batches = 0
-    accumulated_metrics = {}
 
-    for inputs, targets in create_batch_generator(
-        train_dataset, batch_size, shuffle=True
-    ):
+    for inputs, targets in train_loader:
         # Data is already tensors on the correct device
 
         # Zero gradients
         optimizer.zero_grad()
 
-        # Forward pass
-        outputs = model(inputs)
+        # Forward pass with automatic mixed precision (FP16)
+        with torch.amp.autocast(device_type='cuda'):
+            outputs = model(inputs)
 
-        # TODO: Update dataset to provide T2 (5spheres in size3 frame) alongside inputs/targets
-        # For now, using targets as placeholder for T2
-        # Expected signature: criterion(predictions, t2_measured, targets_optional)
-        t2_measured = targets  # PLACEHOLDER: Should be actual T2 from database
+            # TODO: Update dataset to provide T2 (5spheres in size3 frame) alongside inputs/targets
+            # For now, using targets as placeholder for T2
+            # Expected signature: criterion(predictions, t2_measured, targets_optional)
+            t2_measured = targets  # PLACEHOLDER: Should be actual T2 from database
 
-        # Loss function may return (loss, metrics) or just loss
-        loss_result = criterion(outputs, t2_measured, targets)
-        if isinstance(loss_result, tuple):
-            loss, metrics = loss_result
-            # Accumulate metrics
-            for key, value in metrics.items():
-                if key not in accumulated_metrics:
-                    accumulated_metrics[key] = 0.0
-                accumulated_metrics[key] += value
-        else:
-            loss = loss_result
+            # Compute loss (skip metrics during training to avoid GPU sync)
+            loss_result = criterion(outputs, t2_measured, None)  # Pass None for targets to skip metrics
+            if isinstance(loss_result, tuple):
+                loss, _ = loss_result  # Ignore metrics during training
+            else:
+                loss = loss_result
 
-        # Backward pass and optimization
-        loss.backward()
-        optimizer.step()
+        # Backward pass and optimization with gradient scaling
+        scaler.scale(loss).backward()
+        scaler.step(optimizer)
+        scaler.update()
 
-        total_loss += loss.item()
+        total_loss_tensor += loss.detach()  # Accumulate on GPU, no sync
         num_batches += 1
 
-    avg_loss = total_loss / num_batches if num_batches > 0 else 0.0
-
-    # Average accumulated metrics
-    avg_metrics = (
-        {key: value / num_batches for key, value in accumulated_metrics.items()}
-        if num_batches > 0
-        else {}
-    )
+    # Single GPU->CPU sync at end of epoch
+    avg_loss = (total_loss_tensor / num_batches).item() if num_batches > 0 else 0.0
+    avg_metrics = {}  # No metrics during training
 
     return avg_loss, avg_metrics
 
 
 def validate(
-    model: nn.Module, val_dataset: NDIDataset, criterion: nn.Module, batch_size: int
+    model: nn.Module, val_loader: DataLoader, criterion: nn.Module
 ) -> tuple[float, dict]:
     """Validate the model.
 
     Args:
         model: Neural network model
-        val_dataset: Validation dataset (data already on correct device)
+        val_loader: DataLoader for validation data (handles batching)
         criterion: Loss function (may return tuple of (loss, metrics))
-        batch_size: Batch size for validation
 
     Returns:
         Tuple of (average_loss, aggregated_metrics_dict)
@@ -109,9 +98,7 @@ def validate(
     accumulated_metrics = {}
 
     with torch.no_grad():
-        for inputs, targets in create_batch_generator(
-            val_dataset, batch_size, shuffle=False
-        ):
+        for inputs, targets in val_loader:
             # Data is already tensors on the correct device
 
             # Forward pass
@@ -184,6 +171,7 @@ def action_train(
     print(f"  Validation split: {validation_split}")
     print(f"  Save every: {save_every} epochs")
     print(f"  Device: {device}")
+    print(f"  Batch size: {config.batch_size}")
     print()
 
     # Check if CUDA is available if requested
@@ -195,6 +183,12 @@ def action_train(
     print("Loading data from database...")
     dataset = NDIDataset(device=device)
     train_dataset, val_dataset = dataset.split_train_validation(validation_split)
+    
+    # Dataset size diagnostics
+    print(f"Dataset size:")
+    print(f"  Training samples: {len(train_dataset):,}")
+    print(f"  Validation samples: {len(val_dataset):,}")
+    print(f"  Batches per epoch: {len(train_dataset) // batch_size}")
     print()
 
     # Determine input/output sizes from the dataset
@@ -231,6 +225,7 @@ def action_train(
 
     # Average rotation (quaternion averaging using eigenvalue method)
     all_t2_quats = all_t2[:, 3:7]  # Quaternions [Qw, Qx, Qy, Qz]
+    assert all_t2_quats.shape[1] == 4, "Quaternions must have 4 components"
     avg_t2_quat = quaternion_average(all_t2_quats)
 
     print(
@@ -248,6 +243,30 @@ def action_train(
     )
 
     optimizer = optim.Adam(model.parameters(), lr=learning_rate)
+    
+    # Create gradient scaler for mixed precision training
+    scaler = torch.amp.GradScaler('cuda')
+    print("Using automatic mixed precision (FP16) training for better GPU utilization")
+    print()
+
+    # Create DataLoaders
+    # Note: num_workers must be 0 when data is on GPU (CUDA doesn't support multiprocessing)
+    # Data is already on GPU from dataset, so no pin_memory needed
+    print("Creating DataLoaders...")
+    train_loader = DataLoader(
+        train_dataset,
+        batch_size=batch_size,
+        shuffle=True,
+        num_workers=0,
+        pin_memory=False,
+    )
+    val_loader = DataLoader(
+        val_dataset,
+        batch_size=batch_size,
+        shuffle=False,
+        num_workers=0,
+        pin_memory=False,
+    )
     print()
 
     # Setup model saving directory
@@ -269,11 +288,11 @@ def action_train(
     for epoch in range(1, num_epochs + 1):
         # Train for one epoch
         train_loss, _ = train_epoch(
-            model, train_dataset, optimizer, criterion, batch_size
+            model, train_loader, optimizer, criterion, scaler
         )
 
         # Validate
-        val_loss, val_metrics = validate(model, val_dataset, criterion, batch_size)
+        val_loss, val_metrics = validate(model, val_loader, criterion)
 
         # Print progress
         print(

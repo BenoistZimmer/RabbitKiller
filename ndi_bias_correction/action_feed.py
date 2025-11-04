@@ -1,4 +1,3 @@
-import sqlite3
 import time
 import fnmatch
 import threading
@@ -8,7 +7,7 @@ from watchdog.observers import Observer
 from watchdog.events import FileSystemEventHandler
 from .config import config, get_csv_files_pattern
 from .csv_inputs import process_csv_files, move_processed_csv_files
-from .db_outputs import DatabaseStorage
+from .storage import create_storage
 
 # Thread-local storage for database connections
 # Note: watchdog's Observer uses a single dedicated thread for event callbacks,
@@ -26,15 +25,15 @@ _connections_lock = threading.Lock()
 def get_database():
     """Get thread-local database connection.
 
-    Each thread gets its own DatabaseStorage instance to avoid
+    Each thread gets its own Storage instance to avoid
     SQLite thread-safety issues. The connection is reused for all
     operations within the same thread.
 
     Returns:
-        DatabaseStorage: Thread-local database connection
+        Storage: Thread-local database connection
     """
     if not hasattr(_thread_local, "database_storage"):
-        db = DatabaseStorage()
+        db = create_storage()
         _thread_local.database_storage = db
 
         # Register this connection globally for cleanup
@@ -63,7 +62,7 @@ def cleanup_all_databases():
             if db is not None:
                 try:
                     db.close()
-                except (sqlite3.Error, OSError) as e:
+                except OSError as e:
                     print(f"Warning: Error closing database connection: {e}")
         _all_connections.clear()
 
@@ -235,7 +234,8 @@ def action_feed(csv_pattern, watch_mode=True, debounce_time=0.5):
         processed_dir.mkdir(parents=True, exist_ok=True)
 
     # Set up file system watcher
-    print(f"\nWatching directory: {watch_dir}")
+    print(f"\nDatabase directory: {config.database_path}")
+    print(f"Watching directory: {watch_dir}")
     print(f"Debounce time: {debounce_time} seconds")
     print("Press Ctrl+C to stop.\n")
 

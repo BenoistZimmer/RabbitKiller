@@ -113,14 +113,19 @@ def transform_point_quat(
         (batch_size, 3) - Transformed point(s)
     """
     batch_size = trans.shape[0]
+    device = trans.device
 
-    # Expand point if needed
+    # Move tensors to same device as trans and expand if needed
     if point.dim() == 1:
-        point = point.unsqueeze(0).expand(batch_size, -1)
+        point = point.to(device).unsqueeze(0).expand(batch_size, -1)
+    else:
+        point = point.to(device)
 
     # Expand quaternion if needed
     if quat.dim() == 1:
-        quat = quat.unsqueeze(0).expand(batch_size, -1)
+        quat = quat.to(device).unsqueeze(0).expand(batch_size, -1)
+    else:
+        quat = quat.to(device)
 
     # Convert quaternion to matrix
     R = quaternion_to_rotation_matrix(quat)  # (batch_size, 3, 3)

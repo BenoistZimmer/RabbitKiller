@@ -9,17 +9,21 @@ config = types.SimpleNamespace(
     database_path=_base_dir / "NDI_bias_correction.sqlite",
     # CSV settings
     csv_directory=_base_dir / "TestInputs_unprocessed",
-    # for when providing an explicit list of files rather than a pattern TODOBL still used?
-    csv_files=["measurements.csv"],
-    csv_processed_directory=_base_dir / "TestInputs_processed",
     csv_delimiter=";",
+    csv_processed_directory=_base_dir / "TestInputs_processed",
+    # for when providing an explicit list of files rather than a pattern TODO still used?
+    csv_files=["measurements.csv"],
+    # NaviTracker hardware settings
+    num_faces=3,  # Number of faces on NaviTracker (1 or 3)
+    # Performance settings
+    num_workers=4,  # Number of CPU threads for PyTorch (leave some cores free)
     # Neural network settings
-    num_layers=3,  # Number of hidden layers in the fully connected network
-    neurons_per_layer=128,  # Number of neurons in each hidden layer
+    num_layers=10,  # Number of hidden layers in the fully connected network
+    neurons_per_layer=2048,  # Number of neurons in each hidden layer
     learning_rate=0.001,  # Learning rate for optimizer
-    batch_size=32,  # Batch size for training
+    batch_size=2048,  # Batch size for training (larger=better GPU utilization)
     num_epochs=100,  # Number of training epochs
-    device="cpu",  # Device to train on: 'cpu' or 'cuda'
+    device="cuda",  # Device to train on: 'cpu' or 'cuda'
     model_save_path=_base_dir / "models",  # Directory to save trained models
     validation_split=0.2,  # Fraction of data to use for validation
     save_every=10,  # Save model checkpoint every N epochs

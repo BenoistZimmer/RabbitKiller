@@ -2,50 +2,7 @@ import csv
 import shutil
 from pathlib import Path
 from .config import config
-
-# Beware: this list must have the same order than the list used in db_outputs.py
-input_col_names = [
-    "Timestamp",
-    "RMS",
-    "Visibility",
-    "raw_pos.x(mm)",
-    "raw_pos.y(mm)",
-    "raw_pos.z(mm)",
-    "raw_rot.u(rad)",
-    "raw_rot.v(rad)",
-    "raw_rot.w(rad)",
-    "face_num",
-    "marker1.x(mm)",
-    "marker1.y(mm)",
-    "marker1.z(mm)",
-    "marker2.x(mm)",
-    "marker2.y(mm)",
-    "marker2.z(mm)",
-    "marker3.x(mm)",
-    "marker3.y(mm)",
-    "marker3.z(mm)",
-    "5spheres-ForS3-05Feb25_witness_inSIZE_Tx",
-    "5spheres-ForS3-05Feb25_witness_inSIZE_Ty",
-    "5spheres-ForS3-05Feb25_witness_inSIZE_Tz",
-    "5spheres-ForS3-05Feb25_witness_inSIZE_Qw",
-    "5spheres-ForS3-05Feb25_witness_inSIZE_Qx",
-    "5spheres-ForS3-05Feb25_witness_inSIZE_Qy",
-    "5spheres-ForS3-05Feb25_witness_inSIZE_Qz",
-    "segment12",
-    "segment23",
-    "segment13",
-    "angle marker1/sensor1(deg)",
-    "angle marker2/sensor1(deg)",
-    "angle marker3/sensor1(deg)",
-    "angle marker1/sensor2(deg)",
-    "angle marker2/sensor2(deg)",
-    "angle marker3/sensor2(deg)",
-]
-required_cols = [
-    col
-    for col in input_col_names
-    if "visibility" not in col.lower() and "timestamp" not in col.lower()
-]
+from .storage import input_col_names, required_cols
 
 
 def ingest_csv(csv_path):
@@ -54,7 +11,7 @@ def ingest_csv(csv_path):
     Expected CSV columns are defined in input_col_names:
     - Timestamp, RMS, Visibility
     - Raw position: raw_pos.x/y/z(mm)
-    - Raw rotation: raw_rot.u/v/w(rad)
+    - Raw rotation: raw_rot.Qw/Qx/Qy/Qz(quaternion in radians)
     - Face number: face_num
     - Marker positions: marker1/2/3.x/y/z(mm)
     - Witness transform: 5spheres-ForS3-05Feb25_witness_inSIZE_Tx/Ty/Tz/Qw/Qx/Qy/Qz (translation + quaternion)

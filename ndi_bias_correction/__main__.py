@@ -1,6 +1,15 @@
 import argparse
+
+import torch
+
 from .action_feed import action_feed
 from .action_train import action_train
+from .config import config
+
+# Limit PyTorch CPU thread usage to avoid overwhelming the system
+# This prevents PyTorch from spawning 32 threads on a 32-core machine
+torch.set_num_threads(config.num_workers)
+torch.set_num_interop_threads(config.num_workers)
 
 
 if __name__ == "__main__":
