@@ -133,13 +133,13 @@ COLUMN_SCHEMA = [
     
     # Basic measurements (network inputs)
     ColumnDefinition("RMS", is_network_input=True, description="NDI instantaneous RMS of the NaviTrackER"),
-    ColumnDefinition("raw_pos.x(mm)", is_network_input=True, description="Raw X position"),
-    ColumnDefinition("raw_pos.y(mm)", is_network_input=True, description="Raw Y position"),
-    ColumnDefinition("raw_pos.z(mm)", is_network_input=True, description="Raw Z position"),
-    ColumnDefinition("raw_rot.Qw(rad)", is_network_input=True, description="Raw rotation quaternion W"),
-    ColumnDefinition("raw_rot.Qx(rad)", is_network_input=True, description="Raw rotation quaternion X"),
-    ColumnDefinition("raw_rot.Qy(rad)", is_network_input=True, description="Raw rotation quaternion Y"),
-    ColumnDefinition("raw_rot.Qz(rad)", is_network_input=True, description="Raw rotation quaternion Z"),
+    ColumnDefinition("raw_pos.x(mm)", is_network_input=True, for_validation=True, description="Raw X position"),
+    ColumnDefinition("raw_pos.y(mm)", is_network_input=True, for_validation=True, description="Raw Y position"),
+    ColumnDefinition("raw_pos.z(mm)", is_network_input=True, for_validation=True, description="Raw Z position"),
+    ColumnDefinition("raw_rot.Qw(rad)", is_network_input=True, for_validation=True, description="Raw rotation quaternion W"),
+    ColumnDefinition("raw_rot.Qx(rad)", is_network_input=True, for_validation=True, description="Raw rotation quaternion X"),
+    ColumnDefinition("raw_rot.Qy(rad)", is_network_input=True, for_validation=True, description="Raw rotation quaternion Y"),
+    ColumnDefinition("raw_rot.Qz(rad)", is_network_input=True, for_validation=True, description="Raw rotation quaternion Z"),
     
     # Face identifier (used for one-hot encoding, not a direct input)
     ColumnDefinition("face_num", is_network_input=False, 

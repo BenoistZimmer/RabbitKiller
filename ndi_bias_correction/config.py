@@ -28,6 +28,13 @@ config = types.SimpleNamespace(
     model_save_path=_base_dir / "models",  # Directory to save trained models
     validation_split=0.2,  # Fraction of data to use for validation
     save_every=10,  # Save model checkpoint every N epochs
+    # Loss function settings
+    regularization_weight_start=1.0,  # Initial regularization weight (strong constraint)
+    regularization_weight_end=0.0,  # Final regularization weight (no constraint)
+    regularization_decay_epochs=50,  # Number of epochs to decay from start to end
+    # Noise filtering settings
+    enable_noise_filter=True,  # Apply Savitzky-Golay filter to remove measurement noise (~0.2mm optical noise)
+    noise_filter_window_size=31,  # Window size for filter (must be odd: 5, 7, 9, etc.)
     # various epsilons to avoid divisions by 0
     eps_model=1e-8,
 )

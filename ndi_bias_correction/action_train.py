@@ -25,6 +25,8 @@ def train_epoch(
     optimizer: optim.Optimizer,
     criterion: nn.Module,
     scaler: torch.amp.GradScaler,
+    target_mean: torch.Tensor,
+    target_std: torch.Tensor,
 ) -> tuple[float, dict]:
     """Train the model for one epoch.
 
@@ -34,6 +36,8 @@ def train_epoch(
         optimizer: Optimizer for training
         criterion: Loss function (may return tuple of (loss, metrics))
         scaler: Gradient scaler for mixed precision training
+        target_mean: Mean of target 7DOF pose for denormalization
+        target_std: Std dev of target 7DOF pose for denormalization
 
     Returns:
         Tuple of (average_loss, aggregated_metrics_dict)
@@ -50,10 +54,28 @@ def train_epoch(
 
         # Forward pass with automatic mixed precision (FP16)
         with torch.amp.autocast(device_type='cuda'):
-            outputs = model(inputs)
+            # Network outputs CORRECTION in normalized space (zero = no correction)
+            correction = model(inputs)
+            
+            # Apply correction: normalized_pose + correction, then denormalize
+            # Note: Only translation is normalized; quaternions stay as unit quaternions
+            targets_normalized = (targets - target_mean) / target_std
+            corrected_normalized = targets_normalized + correction
+            
+            # Denormalize to physical units for loss computation
+            # Translation gets denormalized, quaternions pass through unchanged (std=1, mean=0)
+            outputs_denorm = corrected_normalized * target_std + target_mean
+            
+            # Renormalize quaternion to unit length (network may drift from unit norm)
+            # IMPORTANT: Don't use in-place operation (breaks autograd), create new tensor
+            trans_part = outputs_denorm[:, :3]
+            quat_part = outputs_denorm[:, 3:7]
+            quat_norm = torch.norm(quat_part, dim=1, keepdim=True)
+            quat_normalized = quat_part / quat_norm
+            outputs_denorm = torch.cat([trans_part, quat_normalized], dim=1)
 
-            # Geometric consistency loss: measures physical point displacement (mm)
-            loss_result = criterion(outputs, t2_measured, None)  # No targets needed for geometric loss
+            # Geometric consistency loss: compares corrected witness point with raw witness point
+            loss_result = criterion(outputs_denorm, t2_measured, targets)  # targets = raw T1 for reference
             if isinstance(loss_result, tuple):
                 loss, _ = loss_result  # Ignore metrics during training
             else:
@@ -80,7 +102,11 @@ def train_epoch(
 
 
 def validate(
-    model: nn.Module, val_loader: DataLoader, criterion: nn.Module
+    model: nn.Module,
+    val_loader: DataLoader,
+    criterion: nn.Module,
+    target_mean: torch.Tensor,
+    target_std: torch.Tensor,
 ) -> tuple[float, dict]:
     """Validate the model.
 
@@ -88,6 +114,8 @@ def validate(
         model: Neural network model
         val_loader: DataLoader for validation data (handles batching)
         criterion: Loss function (may return tuple of (loss, metrics))
+        target_mean: Mean of target 7DOF pose for denormalization
+        target_std: Std dev of target 7DOF pose for denormalization
 
     Returns:
         Tuple of (average_loss, aggregated_metrics_dict)
@@ -101,11 +129,25 @@ def validate(
         for inputs, t2_measured, targets in val_loader:
             # Data is already tensors on the correct device
 
-            # Forward pass
-            outputs = model(inputs)
+            # Forward pass - network outputs CORRECTION in normalized space
+            correction = model(inputs)
+            
+            # Apply correction and denormalize to physical units
+            # Note: Only translation is normalized; quaternions stay as unit quaternions
+            targets_normalized = (targets - target_mean) / target_std
+            corrected_normalized = targets_normalized + correction
+            outputs_denorm = corrected_normalized * target_std + target_mean
+            
+            # Renormalize quaternion to unit length (network may drift from unit norm)
+            # Create new tensor (don't modify in-place)
+            trans_part = outputs_denorm[:, :3]
+            quat_part = outputs_denorm[:, 3:7]
+            quat_norm = torch.norm(quat_part, dim=1, keepdim=True)
+            quat_normalized = quat_part / quat_norm
+            outputs_denorm = torch.cat([trans_part, quat_normalized], dim=1)
 
             # Geometric consistency loss with metrics
-            loss_result = criterion(outputs, t2_measured, targets)  # Include targets for metrics
+            loss_result = criterion(outputs_denorm, t2_measured, targets)  # Include targets for metrics
             if isinstance(loss_result, tuple):
                 loss, metrics = loss_result
                 # Accumulate metrics
@@ -207,14 +249,11 @@ def action_train(
     # Compute average T2 (spheres in size3 frame) from entire dataset
     print("Computing average T2 (rigid transform: 5-spheres in size3 frame)...")
 
-    # TODO: Need to update dataset to include T2 columns (5spheres transform in size3 frame)
-    # Expected columns in database: 5spheres-ForS3-05Feb25_witness_inSIZE_Tx/Ty/Tz/Qw/Qx/Qy/Qz
-
-    # PLACEHOLDER: This assumes targets contain T2 data [Tx, Ty, Tz, Qw, Qx, Qy, Qz]
-    # In reality, need to load T2 separately from database
+    # T2 is the witness transform: 5spheres-ForS3-05Feb25_witness_inSIZE_Tx/Ty/Tz/Qw/Qx/Qy/Qz
+    # This represents the rigid relationship between NaviTracker and 5-spheres reference
     all_t2 = torch.cat(
-        [train_dataset.targets, val_dataset.targets], dim=0
-    )  # TODO: Load actual T2 data
+        [train_dataset.t2_measured, val_dataset.t2_measured], dim=0
+    )
 
     # Average translation (simple mean)
     avg_t2_trans = all_t2[:, :3].mean(dim=0)
@@ -237,6 +276,7 @@ def action_train(
     criterion = RigidTransformConsistencyLoss(
         avg_t2_trans=avg_t2_trans, avg_t2_quat=avg_t2_quat
     )
+    print(f"  Regularization schedule: {config.regularization_weight_start:.2f} → {config.regularization_weight_end:.2f} over {config.regularization_decay_epochs} epochs")
 
     optimizer = optim.Adam(model.parameters(), lr=learning_rate)
     
@@ -281,34 +321,57 @@ def action_train(
 
     best_val_loss = math.inf
 
+    # Get denormalization parameters from training dataset
+    target_mean = train_dataset.target_mean.to(device)
+    target_std = train_dataset.target_std.to(device)
+
     for epoch in range(1, num_epochs + 1):
+        # Update regularization weight schedule (linearly decay from start to end)
+        if epoch <= config.regularization_decay_epochs:
+            # Linear decay from start_weight to end_weight
+            progress = (epoch - 1) / config.regularization_decay_epochs
+            reg_weight = (
+                config.regularization_weight_start * (1 - progress) +
+                config.regularization_weight_end * progress
+            )
+        else:
+            # After decay period, use end weight
+            reg_weight = config.regularization_weight_end
+        
+        criterion.set_regularization_weight(reg_weight)
+        
         # Train for one epoch
         train_loss, _ = train_epoch(
-            model, train_loader, optimizer, criterion, scaler
+            model, train_loader, optimizer, criterion, scaler, target_mean, target_std
         )
 
         # Validate
-        val_loss, val_metrics = validate(model, val_loader, criterion)
+        val_loss, val_metrics = validate(model, val_loader, criterion, target_mean, target_std)
 
-        # Print progress
+        # Print progress (all losses are in mm)
         print(
             f"Epoch {epoch:3d}/{num_epochs} | "
-            f"Train Loss: {train_loss:.6f} | "
-            f"Val Loss: {val_loss:.6f}"
+            f"Train Loss: {train_loss:.3f}mm | "
+            f"Val Loss: {val_loss:.3f}mm"
         )
 
         # Print detailed metrics if available
         if val_metrics:
-            print(
-                f"  Transform Deviation: {val_metrics.get('transform_deviation', 0):.3f}mm"
-            )
+            geo_loss = val_metrics.get('geometric_loss', 0)
+            target_dev = val_metrics.get('target_transform_deviation', None)
+            reg_loss = val_metrics.get('regularization', 0)
+            
+            print(f"  Geo Loss: {geo_loss:.3f}mm", end="")
+            if target_dev is not None:
+                print(f" (Raw: {target_dev:.3f}mm)", end="")
+            print(f" | Reg: {reg_loss:.3f} (weight: {reg_weight:.3f})")
 
         # Save best model
         if val_loss < best_val_loss:
             best_val_loss = val_loss
             best_model_path = model_dir / f"{model_name}_best.pth"
             model.save(str(best_model_path))
-            print(f"  → Saved best model (val_loss: {val_loss:.6f})")
+            print(f"  → Saved best model (val_loss: {val_loss:.3f}mm)")
 
         # Save checkpoint periodically
         if epoch % save_every == 0:
@@ -324,7 +387,7 @@ def action_train(
     print("=" * 60)
     print("Training completed!")
     print("=" * 60)
-    print(f"Best validation loss: {best_val_loss:.6f}")
+    print(f"Best validation loss: {best_val_loss:.3f}mm")
     print(f"Models saved in: {model_dir}")
     print(f"  - Best model: {model_name}_best.pth")
     print(f"  - Final model: {model_name}_final.pth")

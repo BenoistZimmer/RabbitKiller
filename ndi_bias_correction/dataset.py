@@ -7,7 +7,9 @@ from storage (database or files) and prepare it for neural network training.
 
 from __future__ import annotations
 
+import numpy as np
 import torch
+from scipy import signal
 
 from ndi_bias_correction.config import config
 from ndi_bias_correction.storage import COLUMN_SCHEMA, create_storage, get_columns_by_usage
@@ -54,6 +56,98 @@ class NDIDataset:
             storage_backend=storage_backend,
             database_path=self.database_path,
         )
+
+    def _apply_noise_filter_by_face(self, data: torch.Tensor, window_size: int) -> torch.Tensor:
+        """Apply Savitzky-Golay filter respecting face boundaries.
+        
+        Uses scipy.signal.savgol_filter which is a polynomial smoothing filter that:
+        - Preserves signal features better than simple moving average
+        - Removes high-frequency noise (~0.2mm optical sensor noise)
+        - Is well-tested and optimized
+        
+        Face-dependent columns (markers, segments, angles) are filtered within
+        each face group to avoid mixing data from different physical configurations.
+        
+        Args:
+            data: Raw data tensor with shape (num_samples, num_columns)
+            window_size: Size of the filter window (must be odd, e.g., 5, 7, 9)
+            
+        Returns:
+            Filtered data tensor with same shape
+        """
+        if window_size <= 1:
+            return data  # No filtering
+            
+        # Ensure window_size is odd (required by savgol_filter)
+        if window_size % 2 == 0:
+            window_size += 1
+            print(f"  Window size adjusted to {window_size} (must be odd)")
+            
+        # Convert to numpy for scipy processing (CPU is fine for preprocessing)
+        data_np = data.cpu().numpy()
+        filtered_np = data_np.copy()
+        
+        # Get column information from schema
+        db_columns = [col for col in COLUMN_SCHEMA if col.in_database]
+        col_name_to_idx = {col.name: idx for idx, col in enumerate(db_columns)}
+        
+        # Identify face-dependent vs non-face-dependent columns
+        face_dep_cols = get_columns_by_usage(is_face_dependent=True, in_database=True)
+        face_dep_indices = set([col_name_to_idx[col.name] for col in face_dep_cols])
+        face_num_idx = col_name_to_idx["face_num"]
+        
+        # 1. Filter non-face-dependent columns (excluding face_num itself)
+        print(f"  Filtering non-face-dependent columns with Savitzky-Golay filter...")
+        for col_idx in range(data_np.shape[1]):
+            if col_idx in face_dep_indices or col_idx == face_num_idx:
+                continue  # Skip face-dependent and face_num columns
+            
+            # Apply savgol_filter (polyorder=2 for quadratic smoothing)
+            # mode='nearest' handles boundaries by extending edge values
+            filtered_np[:, col_idx] = signal.savgol_filter(
+                data_np[:, col_idx], 
+                window_length=window_size, 
+                polyorder=2,
+                mode='nearest'
+            )
+        
+        # 2. Filter face-dependent columns within each face group
+        print(f"  Filtering face-dependent columns by face...")
+        face_nums = data_np[:, face_num_idx].astype(int)
+        unique_faces = np.unique(face_nums)
+        
+        for face_num in unique_faces:
+            # Get indices where this face is active
+            face_mask = (face_nums == face_num)
+            
+            # Check if we have enough samples for this face
+            n_samples = np.sum(face_mask)
+            if n_samples < window_size:
+                print(f"    Face {face_num}: only {n_samples} samples, skipping filter")
+                continue
+            
+            print(f"    Face {face_num}: filtering {n_samples} samples")
+            
+            # Filter each face-dependent column within this face group
+            for col_idx in face_dep_indices:
+                # Extract data for this face only
+                face_col_data = data_np[face_mask, col_idx]
+                
+                # Apply savgol_filter
+                filtered_face_data = signal.savgol_filter(
+                    face_col_data,
+                    window_length=window_size,
+                    polyorder=2,
+                    mode='nearest'
+                )
+                
+                # Write back to original positions
+                filtered_np[face_mask, col_idx] = filtered_face_data
+        
+        # Convert back to torch tensor on original device
+        filtered_data = torch.from_numpy(filtered_np).to(dtype=data.dtype, device=data.device)
+        
+        return filtered_data
 
     def _normalize_data(
         self, data: torch.Tensor, mask_col_indices: list[int]
@@ -126,15 +220,27 @@ class NDIDataset:
         # Find face_num column index
         face_num_idx = col_name_to_idx["face_num"]
         
-        # Split data into: prefix (before face_num), face-dependent, suffix (after face-dependent)
-        face_dep_start = min(face_dep_indices)
-        face_dep_end = max(face_dep_indices) + 1
-        
-        # Extract components
-        prefix_cols = data[:, :face_num_idx]  # Everything before face_num
+        # Extract face_nums
         face_nums = data[:, face_num_idx].long()  # Convert to integer indices
-        face_dep_data = data[:, face_dep_start:face_dep_end]  # Face-dependent columns
-        suffix_cols = data[:, face_dep_end:]  # Everything after face-dependent columns
+        
+        # Extract face-dependent columns ONLY (not contiguous - skip T2 in the middle)
+        # Use advanced indexing to grab only the columns we need
+        face_dep_data = data[:, face_dep_indices]  # Shape: (num_samples, num_face_dep_cols)
+        
+        # Build prefix and suffix by splitting around face-dependent columns
+        # Since face-dependent columns are not contiguous, we need to build these carefully
+        # Strategy: collect all column indices that are NOT face-dependent and NOT face_num
+        all_indices = set(range(data.shape[1]))
+        skip_indices = set(face_dep_indices) | {face_num_idx}
+        keep_indices = sorted(all_indices - skip_indices)
+        
+        # Split keep_indices into prefix (before face_dep) and suffix (after face_dep)
+        first_face_dep = min(face_dep_indices)
+        prefix_indices = [i for i in keep_indices if i < first_face_dep]
+        suffix_indices = [i for i in keep_indices if i > first_face_dep]
+        
+        prefix_cols = data[:, prefix_indices] if prefix_indices else torch.empty((data.shape[0], 0), device=self.device)
+        suffix_cols = data[:, suffix_indices] if suffix_indices else torch.empty((data.shape[0], 0), device=self.device)
         
         # Calculate columns per face: 1 mask + all face-dependent columns
         cols_per_face = 1 + num_face_dep_cols
@@ -205,6 +311,13 @@ class NDIDataset:
         # Convert to torch tensors
         data = torch.tensor(rows, dtype=torch.float32, device=self.device)
 
+        # Apply noise filtering if enabled (removes high-frequency measurement noise)
+        # IMPORTANT: Must be done BEFORE face-dependent column expansion, but respecting face boundaries
+        if config.enable_noise_filter:
+            print(f"Applying noise filter by face (window_size={config.noise_filter_window_size})...")
+            data = self._apply_noise_filter_by_face(data, config.noise_filter_window_size)
+            print(f"Noise filtering complete.")
+
         # Preprocess: expand face-dependent columns (markers, segments, angles) with masks
         preprocessed_data, mask_col_indices = self._preprocess_face_dependent_columns(data)
 
@@ -251,9 +364,40 @@ class NDIDataset:
         normalized_data = self._normalize_data(data_without_t2, mask_col_indices)
 
         self.inputs = normalized_data  # Features WITHOUT T2 (network shouldn't see it)
-        # For now, keep raw measurements as "targets" for compatibility, but loss won't use them
-        # The geometric consistency loss is self-supervised
-        self.targets = normalized_data[:, :7]  # Placeholder: first 7 cols (will be ignored)
+        
+        # Extract raw 7DOF pose as targets (for baseline comparison in validation)
+        # Use schema to identify validation columns (raw_pos.x/y/z + raw_rot.Qw/Qx/Qy/Qz)
+        validation_cols = get_columns_by_usage(for_validation=True, in_database=True)
+        if len(validation_cols) != 7:
+            raise ValueError(
+                f"Expected 7 validation columns for 7DOF pose, got {len(validation_cols)}: "
+                f"{[col.name for col in validation_cols]}"
+            )
+        
+        # Get indices of validation columns in the original (preprocessed, before T2 removal) data
+        db_columns = [col for col in COLUMN_SCHEMA if col.in_database]
+        col_name_to_idx = {col.name: idx for idx, col in enumerate(db_columns)}
+        validation_indices = [col_name_to_idx[col.name] for col in validation_cols]
+        
+        # Extract unnormalized raw pose from preprocessed data (before normalization/T2 removal)
+        self.targets = preprocessed_data[:, validation_indices].clone()
+        
+        # Store normalization parameters ONLY for translation (first 3 columns)
+        # Quaternions (columns 3-6) should NOT be normalized - they're already unit norm
+        raw_pose_data = preprocessed_data[:, validation_indices]
+        
+        # Translation normalization (columns 0-2: Tx, Ty, Tz)
+        trans_mean = raw_pose_data[:, :3].mean(dim=0, keepdim=True)
+        trans_std = raw_pose_data[:, :3].std(dim=0, keepdim=True, unbiased=False)
+        trans_std = torch.where(trans_std < config.eps_model, torch.ones_like(trans_std), trans_std)
+        
+        # Quaternion: no normalization (already unit norm, stays as-is)
+        quat_mean = torch.zeros((1, 4), device=self.device)  # No centering
+        quat_std = torch.ones((1, 4), device=self.device)    # No scaling
+        
+        # Combine: [trans_mean, quat_mean] and [trans_std, quat_std]
+        self.target_mean = torch.cat([trans_mean, quat_mean], dim=1)
+        self.target_std = torch.cat([trans_std, quat_std], dim=1)
 
         self.num_samples = len(self.inputs)
         self.data_loaded = True
@@ -271,6 +415,16 @@ class NDIDataset:
         )
         print(f"Mask columns preserved at indices: {mask_col_indices}")
         print(f"Device: {self.device}")
+        
+        # Show T2 statistics to understand scale and noise
+        t2_trans = self.t2_measured[:, :3]
+        t2_quat = self.t2_measured[:, 3:]
+        print(f"T2 translation statistics:")
+        print(f"  Mean: [{t2_trans.mean(dim=0)[0]:.3f}, {t2_trans.mean(dim=0)[1]:.3f}, {t2_trans.mean(dim=0)[2]:.3f}] mm")
+        print(f"  Std:  [{t2_trans.std(dim=0)[0]:.3f}, {t2_trans.std(dim=0)[1]:.3f}, {t2_trans.std(dim=0)[2]:.3f}] mm")
+        print(f"  Range: [{t2_trans.min():.1f}, {t2_trans.max():.1f}] mm")
+        print(f"T2 rotation statistics:")
+        print(f"  Quat std: [{t2_quat.std(dim=0)[0]:.4f}, {t2_quat.std(dim=0)[1]:.4f}, {t2_quat.std(dim=0)[2]:.4f}, {t2_quat.std(dim=0)[3]:.4f}]")
 
         return self.inputs, self.targets
 
@@ -340,6 +494,8 @@ class NDIDataset:
         train_dataset.inputs = self.inputs[train_indices]
         train_dataset.t2_measured = self.t2_measured[train_indices]
         train_dataset.targets = self.targets[train_indices]
+        train_dataset.target_mean = self.target_mean
+        train_dataset.target_std = self.target_std
         train_dataset.num_samples = len(train_indices)
         train_dataset.data_loaded = True
         train_dataset.device = self.device
@@ -349,6 +505,8 @@ class NDIDataset:
         val_dataset.inputs = self.inputs[val_indices]
         val_dataset.t2_measured = self.t2_measured[val_indices]
         val_dataset.targets = self.targets[val_indices]
+        val_dataset.target_mean = self.target_mean
+        val_dataset.target_std = self.target_std
         val_dataset.num_samples = len(val_indices)
         val_dataset.data_loaded = True
         val_dataset.device = self.device
