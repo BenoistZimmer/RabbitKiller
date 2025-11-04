@@ -10,9 +10,49 @@ Storage backends register themselves by calling register_storage_backend().
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from enum import Enum
 from typing import Any
 
 from ndi_bias_correction.config import config
+
+
+class ColumnUsage(Enum):
+    """How a column is used in the data pipeline."""
+    CSV_INPUT = "csv_input"  # Column appears in CSV files
+    DATABASE = "database"  # Column stored in database
+    NETWORK_INPUT = "network_input"  # Used as network input feature
+    LOSS_COMPUTATION = "loss_computation"  # Used in loss function (not network input/output)
+    FACE_DEPENDENT = "face_dependent"  # Needs one-hot encoding by face_num
+    VALIDATION_METRIC = "validation_metric"  # Used for computing validation metrics
+
+
+@dataclass(frozen=True)
+class ColumnDefinition:
+    """Definition of a data column with its usage flags.
+    
+    Attributes:
+        name: Column name as it appears in CSV/database
+        in_csv: Column exists in CSV input files
+        in_database: Column is stored in database
+        is_network_input: Used as input feature to neural network
+        for_loss_computation: Used in loss function computation (not network input/output)
+        is_face_dependent: Value depends on face_num (needs expansion per face)
+        for_validation: Used in validation metrics
+        is_derived: Computed from other columns (vs directly measured)
+        derived_from: Source column names if is_derived=True
+        description: Human-readable description of the column
+    """
+    name: str
+    in_csv: bool = True
+    in_database: bool = True
+    is_network_input: bool = False
+    for_loss_computation: bool = False
+    is_face_dependent: bool = False
+    for_validation: bool = False
+    is_derived: bool = False
+    derived_from: tuple[str, ...] = ()
+    description: str = ""
 
 
 class StorageInterface(ABC):
@@ -82,52 +122,129 @@ class StorageInterface(ABC):
         self.close()
 
 
-# Column names for CSV input files
-input_col_names = [
-    "Timestamp",
-    "RMS",
-    "Visibility",
-    "raw_pos.x(mm)",
-    "raw_pos.y(mm)",
-    "raw_pos.z(mm)",
-    "raw_rot.Qw(rad)",
-    "raw_rot.Qx(rad)",
-    "raw_rot.Qy(rad)",
-    "raw_rot.Qz(rad)",
-    "face_num",
-    "marker1.x(mm)",
-    "marker1.y(mm)",
-    "marker1.z(mm)",
-    "marker2.x(mm)",
-    "marker2.y(mm)",
-    "marker2.z(mm)",
-    "marker3.x(mm)",
-    "marker3.y(mm)",
-    "marker3.z(mm)",
-    "5spheres-ForS3-05Feb25_witness_inSIZE_Tx",
-    "5spheres-ForS3-05Feb25_witness_inSIZE_Ty",
-    "5spheres-ForS3-05Feb25_witness_inSIZE_Tz",
-    "5spheres-ForS3-05Feb25_witness_inSIZE_Qw",
-    "5spheres-ForS3-05Feb25_witness_inSIZE_Qx",
-    "5spheres-ForS3-05Feb25_witness_inSIZE_Qy",
-    "5spheres-ForS3-05Feb25_witness_inSIZE_Qz",
-    "segment12",
-    "segment23",
-    "segment13",
-    "angle marker1/sensor1(deg)",
-    "angle marker2/sensor1(deg)",
-    "angle marker3/sensor1(deg)",
-    "angle marker1/sensor2(deg)",
-    "angle marker2/sensor2(deg)",
-    "angle marker3/sensor2(deg)",
+# Column schema definition
+# Each column is defined with its usage across the pipeline
+COLUMN_SCHEMA = [
+    # Metadata columns (CSV only, not stored)
+    ColumnDefinition("Timestamp", in_csv=True, in_database=False, is_network_input=False, 
+                    description="Timestamp of measurement"),
+    ColumnDefinition("Visibility", in_csv=True, in_database=False, is_network_input=False,
+                    description="Marker visibility flag"),
+    
+    # Basic measurements (network inputs)
+    ColumnDefinition("RMS", is_network_input=True, description="NDI instantaneous RMS of the NaviTrackER"),
+    ColumnDefinition("raw_pos.x(mm)", is_network_input=True, description="Raw X position"),
+    ColumnDefinition("raw_pos.y(mm)", is_network_input=True, description="Raw Y position"),
+    ColumnDefinition("raw_pos.z(mm)", is_network_input=True, description="Raw Z position"),
+    ColumnDefinition("raw_rot.Qw(rad)", is_network_input=True, description="Raw rotation quaternion W"),
+    ColumnDefinition("raw_rot.Qx(rad)", is_network_input=True, description="Raw rotation quaternion X"),
+    ColumnDefinition("raw_rot.Qy(rad)", is_network_input=True, description="Raw rotation quaternion Y"),
+    ColumnDefinition("raw_rot.Qz(rad)", is_network_input=True, description="Raw rotation quaternion Z"),
+    
+    # Face identifier (used for one-hot encoding, not a direct input)
+    ColumnDefinition("face_num", is_network_input=False, 
+                    description="Face number (1-3) determining which markers are active"),
+    
+    # Marker positions (face-dependent: need one-hot encoding by face)
+    ColumnDefinition("marker1.x(mm)", is_network_input=True, is_face_dependent=True, description="Marker 1 X position"),
+    ColumnDefinition("marker1.y(mm)", is_network_input=True, is_face_dependent=True, description="Marker 1 Y position"),
+    ColumnDefinition("marker1.z(mm)", is_network_input=True, is_face_dependent=True, description="Marker 1 Z position"),
+    ColumnDefinition("marker2.x(mm)", is_network_input=True, is_face_dependent=True, description="Marker 2 X position"),
+    ColumnDefinition("marker2.y(mm)", is_network_input=True, is_face_dependent=True, description="Marker 2 Y position"),
+    ColumnDefinition("marker2.z(mm)", is_network_input=True, is_face_dependent=True, description="Marker 2 Z position"),
+    ColumnDefinition("marker3.x(mm)", is_network_input=True, is_face_dependent=True, description="Marker 3 X position"),
+    ColumnDefinition("marker3.y(mm)", is_network_input=True, is_face_dependent=True, description="Marker 3 Y position"),
+    ColumnDefinition("marker3.z(mm)", is_network_input=True, is_face_dependent=True, description="Marker 3 Z position"),
+    
+    # T2 transform: 5-spheres position in NaviTracker frame (used in loss, not network input)
+    ColumnDefinition("5spheres-ForS3-05Feb25_witness_inSIZE_Tx", 
+                    for_loss_computation=True, description="T2 translation X"),
+    ColumnDefinition("5spheres-ForS3-05Feb25_witness_inSIZE_Ty",
+                    for_loss_computation=True, description="T2 translation Y"),
+    ColumnDefinition("5spheres-ForS3-05Feb25_witness_inSIZE_Tz",
+                    for_loss_computation=True, description="T2 translation Z"),
+    ColumnDefinition("5spheres-ForS3-05Feb25_witness_inSIZE_Qw",
+                    for_loss_computation=True, description="T2 quaternion W"),
+    ColumnDefinition("5spheres-ForS3-05Feb25_witness_inSIZE_Qx",
+                    for_loss_computation=True, description="T2 quaternion X"),
+    ColumnDefinition("5spheres-ForS3-05Feb25_witness_inSIZE_Qy",
+                    for_loss_computation=True, description="T2 quaternion Y"),
+    ColumnDefinition("5spheres-ForS3-05Feb25_witness_inSIZE_Qz",
+                    for_loss_computation=True, description="T2 quaternion Z"),
+    
+    # Geometric features (face-dependent: distance between markers depends on which face)
+    # These are derived from marker positions
+    ColumnDefinition("segment12", is_network_input=True, is_face_dependent=True, is_derived=True,
+                    derived_from=("marker1.x(mm)", "marker1.y(mm)", "marker1.z(mm)", 
+                                 "marker2.x(mm)", "marker2.y(mm)", "marker2.z(mm)"),
+                    description="Distance between marker 1 and 2"),
+    ColumnDefinition("segment23", is_network_input=True, is_face_dependent=True, is_derived=True,
+                    derived_from=("marker2.x(mm)", "marker2.y(mm)", "marker2.z(mm)",
+                                 "marker3.x(mm)", "marker3.y(mm)", "marker3.z(mm)"),
+                    description="Distance between marker 2 and 3"),
+    ColumnDefinition("segment13", is_network_input=True, is_face_dependent=True, is_derived=True,
+                    derived_from=("marker1.x(mm)", "marker1.y(mm)", "marker1.z(mm)",
+                                 "marker3.x(mm)", "marker3.y(mm)", "marker3.z(mm)"),
+                    description="Distance between marker 1 and 3"),
+    
+    # Angle measurements (face-dependent: angles depend on which markers are active)
+    # These are derived from marker positions and sensor geometry
+    ColumnDefinition("angle marker1/sensor1(deg)", is_network_input=True, is_face_dependent=True, is_derived=True,
+                    derived_from=("marker1.x(mm)", "marker1.y(mm)", "marker1.z(mm)"),
+                    description="Angle between marker 1 and sensor 1"),
+    ColumnDefinition("angle marker2/sensor1(deg)", is_network_input=True, is_face_dependent=True, is_derived=True,
+                    derived_from=("marker2.x(mm)", "marker2.y(mm)", "marker2.z(mm)"),
+                    description="Angle between marker 2 and sensor 1"),
+    ColumnDefinition("angle marker3/sensor1(deg)", is_network_input=True, is_face_dependent=True, is_derived=True,
+                    derived_from=("marker3.x(mm)", "marker3.y(mm)", "marker3.z(mm)"),
+                    description="Angle between marker 3 and sensor 1"),
+    ColumnDefinition("angle marker1/sensor2(deg)", is_network_input=True, is_face_dependent=True, is_derived=True,
+                    derived_from=("marker1.x(mm)", "marker1.y(mm)", "marker1.z(mm)"),
+                    description="Angle between marker 1 and sensor 2"),
+    ColumnDefinition("angle marker2/sensor2(deg)", is_network_input=True, is_face_dependent=True, is_derived=True,
+                    derived_from=("marker2.x(mm)", "marker2.y(mm)", "marker2.z(mm)"),
+                    description="Angle between marker 2 and sensor 2"),
+    ColumnDefinition("angle marker3/sensor2(deg)", is_network_input=True, is_face_dependent=True, is_derived=True,
+                    derived_from=("marker3.x(mm)", "marker3.y(mm)", "marker3.z(mm)"),
+                    description="Angle between marker 3 and sensor 2"),
 ]
 
-# Columns required for database storage (excludes Timestamp and Visibility)
-required_cols = [
-    col
-    for col in input_col_names
-    if "visibility" not in col.lower() and "timestamp" not in col.lower()
-]
+
+# Helper functions to query the schema
+def get_column_by_name(name: str) -> ColumnDefinition | None:
+    """Get column definition by name.
+    
+    Args:
+        name: Column name to look up
+        
+    Returns:
+        ColumnDefinition if found, None otherwise
+    """
+    for col in COLUMN_SCHEMA:
+        if col.name == name:
+            return col
+    return None
+
+
+def get_columns_by_usage(**filters) -> list[ColumnDefinition]:
+    """Get columns matching specific usage criteria.
+    
+    Args:
+        **filters: Keyword arguments matching ColumnDefinition attributes
+                  (e.g., is_network_input=True, is_face_dependent=True)
+    
+    Returns:
+        List of ColumnDefinition objects matching all specified filters
+        
+    Example:
+        # Get all face-dependent network inputs
+        cols = get_columns_by_usage(is_network_input=True, is_face_dependent=True)
+    """
+    result = []
+    for col in COLUMN_SCHEMA:
+        if all(getattr(col, key) == value for key, value in filters.items()):
+            result.append(col)
+    return result
 
 
 # Storage backend registry
@@ -172,7 +289,8 @@ def create_storage(
         ValueError: If storage_backend is not registered
     """
     database_path = database_path or config.database_path
-    column_names = column_names or required_cols
+    if column_names is None:
+        column_names = [col.name for col in COLUMN_SCHEMA if col.in_database]
 
     if storage_backend not in _STORAGE_BACKENDS:
         raise ValueError(

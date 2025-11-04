@@ -42,7 +42,7 @@ def train_epoch(
     total_loss_tensor = torch.tensor(0.0, device=next(model.parameters()).device)
     num_batches = 0
 
-    for inputs, targets in train_loader:
+    for inputs, t2_measured, targets in train_loader:
         # Data is already tensors on the correct device
 
         # Zero gradients
@@ -52,13 +52,8 @@ def train_epoch(
         with torch.amp.autocast(device_type='cuda'):
             outputs = model(inputs)
 
-            # TODO: Update dataset to provide T2 (5spheres in size3 frame) alongside inputs/targets
-            # For now, using targets as placeholder for T2
-            # Expected signature: criterion(predictions, t2_measured, targets_optional)
-            t2_measured = targets  # PLACEHOLDER: Should be actual T2 from database
-
-            # Compute loss (skip metrics during training to avoid GPU sync)
-            loss_result = criterion(outputs, t2_measured, None)  # Pass None for targets to skip metrics
+            # Geometric consistency loss: measures physical point displacement (mm)
+            loss_result = criterion(outputs, t2_measured, None)  # No targets needed for geometric loss
             if isinstance(loss_result, tuple):
                 loss, _ = loss_result  # Ignore metrics during training
             else:
@@ -66,6 +61,11 @@ def train_epoch(
 
         # Backward pass and optimization with gradient scaling
         scaler.scale(loss).backward()
+        
+        # Gradient clipping to prevent exploding gradients
+        scaler.unscale_(optimizer)
+        torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=config.gradient_clip_max_norm)
+        
         scaler.step(optimizer)
         scaler.update()
 
@@ -98,18 +98,14 @@ def validate(
     accumulated_metrics = {}
 
     with torch.no_grad():
-        for inputs, targets in val_loader:
+        for inputs, t2_measured, targets in val_loader:
             # Data is already tensors on the correct device
 
             # Forward pass
             outputs = model(inputs)
 
-            # TODO: Update dataset to provide T2 (5spheres in size3 frame) alongside inputs/targets
-            # For now, using targets as placeholder for T2
-            t2_measured = targets  # PLACEHOLDER: Should be actual T2 from database
-
-            # Loss function may return (loss, metrics) or just loss
-            loss_result = criterion(outputs, t2_measured, targets)
+            # Geometric consistency loss with metrics
+            loss_result = criterion(outputs, t2_measured, targets)  # Include targets for metrics
             if isinstance(loss_result, tuple):
                 loss, metrics = loss_result
                 # Accumulate metrics
@@ -304,8 +300,7 @@ def action_train(
         # Print detailed metrics if available
         if val_metrics:
             print(
-                f"  Transform Deviation: {val_metrics['transform_deviation']:.3f}mm | "
-                f"Target Transform Deviation: {val_metrics['target_transform_deviation']:.3f}mm"
+                f"  Transform Deviation: {val_metrics.get('transform_deviation', 0):.3f}mm"
             )
 
         # Save best model

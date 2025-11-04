@@ -20,7 +20,8 @@ config = types.SimpleNamespace(
     # Neural network settings
     num_layers=10,  # Number of hidden layers in the fully connected network
     neurons_per_layer=2048,  # Number of neurons in each hidden layer
-    learning_rate=0.001,  # Learning rate for optimizer
+    learning_rate=0.0001,  # Learning rate for optimizer (reduced for large model + mixed precision)
+    gradient_clip_max_norm=1.0,  # Maximum gradient norm for clipping (prevents exploding gradients)
     batch_size=2048,  # Batch size for training (larger=better GPU utilization)
     num_epochs=100,  # Number of training epochs
     device="cuda",  # Device to train on: 'cpu' or 'cuda'

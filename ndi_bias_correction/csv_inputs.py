@@ -2,13 +2,17 @@ import csv
 import shutil
 from pathlib import Path
 from .config import config
-from .storage import input_col_names, required_cols
+from .storage import COLUMN_SCHEMA, get_columns_by_usage
+
+# Extract column name lists from schema
+input_col_names = [col.name for col in COLUMN_SCHEMA if col.in_csv]
+required_cols = [col.name for col in COLUMN_SCHEMA if col.in_database]
 
 
 def ingest_csv(csv_path):
     """Ingest a single CSV file containing NDI measurements.
 
-    Expected CSV columns are defined in input_col_names:
+    Expected CSV columns are defined in COLUMN_SCHEMA (all columns with in_csv=True):
     - Timestamp, RMS, Visibility
     - Raw position: raw_pos.x/y/z(mm)
     - Raw rotation: raw_rot.Qw/Qx/Qy/Qz(quaternion in radians)

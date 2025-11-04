@@ -10,14 +10,14 @@ from __future__ import annotations
 import torch
 
 from ndi_bias_correction.config import config
-from ndi_bias_correction.storage import create_storage
+from ndi_bias_correction.storage import COLUMN_SCHEMA, create_storage, get_columns_by_usage
 
 
 class NDIDataset:
     """Dataset class for NDI sensor bias correction training data.
 
-    Loads data from SQLite database where each row is one observation.
-    Database columns contain all fields from csv_inputs.input_col_names excluding Timestamp and Visibility:
+    Loads data from database where each row is one observation.
+    Database columns are defined by COLUMN_SCHEMA in storage.py (all columns with in_database=True):
     - RMS, raw position/rotation, face number, marker positions, witness transforms,
       segment lengths, and angles between markers and sensors
 
@@ -73,14 +73,11 @@ class NDIDataset:
         # Create a copy to avoid modifying original
         normalized = data.clone()
 
-        # Compute statistics per column
         mean = torch.mean(data, dim=0, keepdim=True)
         std = torch.std(data, dim=0, keepdim=True, unbiased=False)
 
-        # Avoid division by zero for constant columns
         std = torch.where(std < config.eps_model, torch.ones_like(std), std)
 
-        # Normalize: (x - mean) / std
         normalized = (data - mean) / std
 
         # Restore mask columns to their original binary values (0 or 1)
@@ -94,48 +91,62 @@ class NDIDataset:
 
         return normalized
 
-    def _preprocess_face_markers(self, data: torch.Tensor) -> torch.Tensor:
-        """Expand marker columns based on face_num with binary validity masks.
+    def _preprocess_face_dependent_columns(self, data: torch.Tensor) -> tuple[torch.Tensor, list[int]]:
+        """Expand face-dependent columns with binary validity masks using schema information.
 
-        Each marker column (marker1/2/3.x/y/z) has different physical meaning depending
-        on face_num. This expands them into face-specific columns with a binary mask
-        that explicitly indicates which face is active.
+        Uses COLUMN_SCHEMA to identify all face-dependent columns (markers, segments, angles).
+        Each face-dependent column has different physical meaning depending on face_num.
+        Expands them into face-specific columns with a binary mask that explicitly 
+        indicates which face is active.
 
         For each face, creates:
         - 1 binary mask column (1=valid face, 0=invalid face)
-        - 9 marker columns (marker1/2/3.x/y/z)
+        - N face-dependent columns (markers, segments, angles)
 
         Args:
             data: Raw data tensor with shape (num_samples, num_columns)
-                  Columns: [0-5: RMS+raw_pos/rot, 6: face_num, 7-15: marker1/2/3.x/y/z,
-                           16-22: witness_transform, 23-33: segments+angles]
+                  Columns ordered as in COLUMN_SCHEMA with in_database=True
 
         Returns:
-            Preprocessed tensor with face-specific marker columns + masks
-            Shape: (num_samples, expanded_num_columns)
-            Layout: [prefix, face1_mask, face1_markers(9), face2_mask, face2_markers(9), ..., suffix]
+            Tuple of:
+            - Preprocessed tensor with face-specific columns + masks
+            - List of mask column indices in the preprocessed tensor
         """
         num_faces = config.num_faces
-        face_num_col = 6  # Index of face_num column
-        marker_start_col = 7  # First marker column (marker1.x)
-        marker_end_col = 16  # After last marker column (marker3.z is col 15)
-        num_marker_cols = 9  # 3 markers × 3 coords
-        cols_per_face = 1 + num_marker_cols  # 1 mask + 9 marker columns
-
+        
+        # Get column order from schema (all columns stored in database)
+        db_columns = [col for col in COLUMN_SCHEMA if col.in_database]
+        col_name_to_idx = {col.name: idx for idx, col in enumerate(db_columns)}
+        
+        # Identify face-dependent columns from schema
+        face_dependent_cols = get_columns_by_usage(is_face_dependent=True, in_database=True)
+        face_dep_indices = [col_name_to_idx[col.name] for col in face_dependent_cols]
+        num_face_dep_cols = len(face_dep_indices)
+        
+        # Find face_num column index
+        face_num_idx = col_name_to_idx["face_num"]
+        
+        # Split data into: prefix (before face_num), face-dependent, suffix (after face-dependent)
+        face_dep_start = min(face_dep_indices)
+        face_dep_end = max(face_dep_indices) + 1
+        
         # Extract components
-        prefix_cols = data[:, :face_num_col]  # RMS + raw_pos/rot (before face_num)
-        face_nums = data[:, face_num_col].long()  # Convert to integer indices
-        marker_cols = data[:, marker_start_col:marker_end_col]  # marker1/2/3.x/y/z
-        suffix_cols = data[:, marker_end_col:]  # witness_transform + segments + angles
-
-        # Create expanded columns: [mask, 9 marker cols] per face, initialized with 0
-        # 0 for inactive faces is now semantically correct (mask=0 means "ignore this")
+        prefix_cols = data[:, :face_num_idx]  # Everything before face_num
+        face_nums = data[:, face_num_idx].long()  # Convert to integer indices
+        face_dep_data = data[:, face_dep_start:face_dep_end]  # Face-dependent columns
+        suffix_cols = data[:, face_dep_end:]  # Everything after face-dependent columns
+        
+        # Calculate columns per face: 1 mask + all face-dependent columns
+        cols_per_face = 1 + num_face_dep_cols
+        
+        # Create expanded columns: [mask, face_dep_cols...] per face, initialized with 0
+        # 0 for inactive faces is semantically correct (mask=0 means "ignore this")
         expanded_face_data = torch.zeros(
             (data.shape[0], num_faces * cols_per_face),
             dtype=torch.float32,
             device=self.device,
         )
-
+        
         # Populate face-specific columns and masks for active faces only
         # face_num is 1-indexed, so we subtract 1 for 0-indexed array access
         for i in range(data.shape[0]):
@@ -144,18 +155,25 @@ class NDIDataset:
                 face_start = face_idx * cols_per_face
                 # Set mask to 1 (this face is valid)
                 expanded_face_data[i, face_start] = 1.0
-                # Copy marker data
-                marker_start = face_start + 1
-                marker_end = marker_start + num_marker_cols
-                expanded_face_data[i, marker_start:marker_end] = marker_cols[i]
-
+                # Copy all face-dependent data
+                data_start = face_start + 1
+                data_end = data_start + num_face_dep_cols
+                expanded_face_data[i, data_start:data_end] = face_dep_data[i]
+        
         # Concatenate: prefix + expanded_face_data + suffix (without face_num)
-        return torch.cat([prefix_cols, expanded_face_data, suffix_cols], dim=1)
+        preprocessed = torch.cat([prefix_cols, expanded_face_data, suffix_cols], dim=1)
+        
+        # Calculate mask column indices in preprocessed tensor (first column of each face group)
+        mask_col_indices = [
+            prefix_cols.shape[1] + (i * cols_per_face) for i in range(num_faces)
+        ]
+        
+        return preprocessed, mask_col_indices
 
     def load_data(self) -> tuple[torch.Tensor, torch.Tensor]:
         """Load all data from storage into memory as torch tensors.
 
-        The storage contains all columns from csv_inputs.required_cols:
+        The storage contains all columns from COLUMN_SCHEMA with in_database=True:
         - Raw measurements (RMS, position, rotation, face_num)
         - Marker positions (marker1/2/3.x/y/z) - will be expanded per face
         - Witness transform (reference ground truth) - used as target
@@ -187,40 +205,69 @@ class NDIDataset:
         # Convert to torch tensors
         data = torch.tensor(rows, dtype=torch.float32, device=self.device)
 
-        # Preprocess: expand marker columns based on face_num with binary masks
-        preprocessed_data = self._preprocess_face_markers(data)
+        # Preprocess: expand face-dependent columns (markers, segments, angles) with masks
+        preprocessed_data, mask_col_indices = self._preprocess_face_dependent_columns(data)
 
-        # After preprocessing, witness transform is at different indices
-        # Original: [0-5: prefix, 6: face_num, 7-15: markers, 16-22: witness, 23-33: suffix]
-        # New: [0-5: prefix, 6-35: face_data (3 faces × 10 cols/face), 36-42: witness, 43-53: suffix]
-        #      Each face has: [mask(1), marker1.x/y/z(3), marker2.x/y/z(3), marker3.x/y/z(3)]
-        cols_per_face = 10  # 1 mask + 9 marker columns
-        prefix_end = 6
-        face_data_start = prefix_end
-        face_data_end = face_data_start + (config.num_faces * cols_per_face)
-        witness_start = face_data_end
-        witness_end = witness_start + 7  # 7DOF witness transform
+        # Find T2 (witness transform) columns in preprocessed data
+        # T2 columns are marked with for_loss_computation=True in schema
+        t2_columns = get_columns_by_usage(for_loss_computation=True, in_database=True)
+        db_columns = [col for col in COLUMN_SCHEMA if col.in_database]
+        col_name_to_idx = {col.name: idx for idx, col in enumerate(db_columns)}
+        
+        # Get original indices of T2 columns (before preprocessing)
+        t2_original_indices = [col_name_to_idx[col.name] for col in t2_columns]
+        
+        # Calculate where T2 columns are in preprocessed data
+        # T2 comes after face-dependent columns, which got expanded
+        face_dep_cols = get_columns_by_usage(is_face_dependent=True, in_database=True)
+        num_face_dep = len(face_dep_cols)
+        face_num_idx = col_name_to_idx["face_num"]
+        
+        # In preprocessed data:
+        # - Everything before face_num stays the same (prefix)
+        # - face_num is removed
+        # - Face-dependent columns become: num_faces * (1 mask + num_face_dep columns)
+        # - Everything after face-dependent columns stays the same (suffix)
+        
+        prefix_size = face_num_idx  # Everything before face_num
+        face_expanded_size = config.num_faces * (1 + num_face_dep)  # Expanded face data
+        
+        # T2 starts at: prefix + expanded_face_data
+        witness_start = prefix_size + face_expanded_size
+        witness_end = witness_start + len(t2_columns)  # 7 T2 columns
 
-        # Identify mask column indices (first column of each face group)
-        mask_col_indices = [
-            face_data_start + (i * cols_per_face) for i in range(config.num_faces)
-        ]
-
+        # Extract T2 (witness transform: 5-spheres in NaviTracker frame) BEFORE normalization
+        # This is the measured rigid relationship between the two targets
+        self.t2_measured = preprocessed_data[:, witness_start:witness_end].clone()
+        
+        # Remove T2 from the data before normalization (it shouldn't be an input feature)
+        # Keep: prefix + face_data + suffix (without witness transform)
+        data_without_t2 = torch.cat([
+            preprocessed_data[:, :witness_start],
+            preprocessed_data[:, witness_end:]
+        ], dim=1)
+        
         # Normalize data, preserving binary mask columns
-        normalized_data = self._normalize_data(preprocessed_data, mask_col_indices)
+        normalized_data = self._normalize_data(data_without_t2, mask_col_indices)
 
-        self.inputs = normalized_data  # All features with masks + expanded markers
-        self.targets = normalized_data[
-            :, witness_start:witness_end
-        ]  # Witness transform
+        self.inputs = normalized_data  # Features WITHOUT T2 (network shouldn't see it)
+        # For now, keep raw measurements as "targets" for compatibility, but loss won't use them
+        # The geometric consistency loss is self-supervised
+        self.targets = normalized_data[:, :7]  # Placeholder: first 7 cols (will be ignored)
 
         self.num_samples = len(self.inputs)
         self.data_loaded = True
 
+        # Get face-dependent column count for reporting
+        face_dep_cols = get_columns_by_usage(is_face_dependent=True, in_database=True)
+        num_face_dep = len(face_dep_cols)
+        
         print(f"Loaded {self.num_samples} samples from storage")
-        print(f"Input shape: {self.inputs.shape}, Target shape: {self.targets.shape}")
+        print(f"Input shape: {self.inputs.shape} (without T2)")
+        print(f"T2 (witness) shape: {self.t2_measured.shape}")
         print(
-            f"Expanded markers: {config.num_faces} faces × (1 mask + 9 marker columns)"
+            f"Expanded face-dependent columns: {config.num_faces} faces × "
+            f"(1 mask + {num_face_dep} columns: markers, segments, angles)"
         )
         print(f"Mask columns preserved at indices: {mask_col_indices}")
         print(f"Device: {self.device}")
@@ -291,6 +338,7 @@ class NDIDataset:
         # Create train dataset
         train_dataset = NDIDataset(self.database_path, self.test_id, self.device)
         train_dataset.inputs = self.inputs[train_indices]
+        train_dataset.t2_measured = self.t2_measured[train_indices]
         train_dataset.targets = self.targets[train_indices]
         train_dataset.num_samples = len(train_indices)
         train_dataset.data_loaded = True
@@ -299,6 +347,7 @@ class NDIDataset:
         # Create validation dataset
         val_dataset = NDIDataset(self.database_path, self.test_id, self.device)
         val_dataset.inputs = self.inputs[val_indices]
+        val_dataset.t2_measured = self.t2_measured[val_indices]
         val_dataset.targets = self.targets[val_indices]
         val_dataset.num_samples = len(val_indices)
         val_dataset.data_loaded = True
@@ -316,19 +365,22 @@ class NDIDataset:
             self.load_data()
         return self.num_samples
 
-    def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor]:
+    def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Get a single sample by index.
 
         Args:
             idx: Index of the sample
 
         Returns:
-            Tuple of (input, target) as torch tensors
+            Tuple of (input, t2_measured, target) as torch tensors
+            - input: Raw measurements and features (network input)
+            - t2_measured: T2 transform (5-spheres in NaviTracker frame) for loss function
+            - target: Placeholder (not used in geometric consistency loss)
         """
         if not self.data_loaded:
             self.load_data()
 
-        return self.inputs[idx], self.targets[idx]
+        return self.inputs[idx], self.t2_measured[idx], self.targets[idx]
 
     def close(self):
         """Close storage connection."""
