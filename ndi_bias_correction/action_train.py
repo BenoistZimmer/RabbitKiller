@@ -11,6 +11,7 @@ import math
 import torch
 from torch import nn, optim
 from torch.utils.data import DataLoader
+from torch.utils.tensorboard import SummaryWriter
 
 from ndi_bias_correction.config import config
 from ndi_bias_correction.dataset import NDIDataset
@@ -25,8 +26,7 @@ def train_epoch(
     optimizer: optim.Optimizer,
     criterion: nn.Module,
     scaler: torch.amp.GradScaler,
-    target_mean: torch.Tensor,
-    target_std: torch.Tensor,
+    correction_scale: torch.Tensor,
 ) -> tuple[float, dict]:
     """Train the model for one epoch.
 
@@ -36,8 +36,7 @@ def train_epoch(
         optimizer: Optimizer for training
         criterion: Loss function (may return tuple of (loss, metrics))
         scaler: Gradient scaler for mixed precision training
-        target_mean: Mean of target 7DOF pose for denormalization
-        target_std: Std dev of target 7DOF pose for denormalization
+        correction_scale: Scale factors for correction normalization [mm, mm, mm, rad, rad, rad, rad]
 
     Returns:
         Tuple of (average_loss, aggregated_metrics_dict)
@@ -52,30 +51,27 @@ def train_epoch(
         # Zero gradients
         optimizer.zero_grad()
 
-        # Forward pass with automatic mixed precision (FP16)
-        with torch.amp.autocast(device_type='cuda'):
+        # Forward pass (with optional mixed precision)
+        with torch.amp.autocast(device_type='cuda', enabled=config.use_mixed_precision):
             # Network outputs CORRECTION in normalized space (zero = no correction)
+            # Normalized space: ±1.0 = correction_scale in physical units
             correction = model(inputs)
             
-            # Apply correction: normalized_pose + correction, then denormalize
-            # Note: Only translation is normalized; quaternions stay as unit quaternions
-            targets_normalized = (targets - target_mean) / target_std
-            corrected_normalized = targets_normalized + correction
+            # Scale correction to physical units and apply to targets
+            # targets already in physical units (mm and unit quaternions)
+            correction_physical = correction * correction_scale
+            corrected_pose = targets + correction_physical
             
-            # Denormalize to physical units for loss computation
-            # Translation gets denormalized, quaternions pass through unchanged (std=1, mean=0)
-            outputs_denorm = corrected_normalized * target_std + target_mean
-            
-            # Renormalize quaternion to unit length (network may drift from unit norm)
+            # Renormalize quaternion to unit length (correction may drift from manifold)
             # IMPORTANT: Don't use in-place operation (breaks autograd), create new tensor
-            trans_part = outputs_denorm[:, :3]
-            quat_part = outputs_denorm[:, 3:7]
+            trans_part = corrected_pose[:, :3]
+            quat_part = corrected_pose[:, 3:7]
             quat_norm = torch.norm(quat_part, dim=1, keepdim=True)
             quat_normalized = quat_part / quat_norm
-            outputs_denorm = torch.cat([trans_part, quat_normalized], dim=1)
+            corrected_pose = torch.cat([trans_part, quat_normalized], dim=1)
 
             # Geometric consistency loss: compares corrected witness point with raw witness point
-            loss_result = criterion(outputs_denorm, t2_measured, targets)  # targets = raw T1 for reference
+            loss_result = criterion(corrected_pose, t2_measured, targets)  # targets = raw T1 for reference
             if isinstance(loss_result, tuple):
                 loss, _ = loss_result  # Ignore metrics during training
             else:
@@ -105,8 +101,7 @@ def validate(
     model: nn.Module,
     val_loader: DataLoader,
     criterion: nn.Module,
-    target_mean: torch.Tensor,
-    target_std: torch.Tensor,
+    correction_scale: torch.Tensor,
 ) -> tuple[float, dict]:
     """Validate the model.
 
@@ -114,8 +109,7 @@ def validate(
         model: Neural network model
         val_loader: DataLoader for validation data (handles batching)
         criterion: Loss function (may return tuple of (loss, metrics))
-        target_mean: Mean of target 7DOF pose for denormalization
-        target_std: Std dev of target 7DOF pose for denormalization
+        correction_scale: Scale factors for correction normalization [mm, mm, mm, rad, rad, rad, rad]
 
     Returns:
         Tuple of (average_loss, aggregated_metrics_dict)
@@ -130,24 +124,23 @@ def validate(
             # Data is already tensors on the correct device
 
             # Forward pass - network outputs CORRECTION in normalized space
+            # Normalized space: ±1.0 = correction_scale in physical units
             correction = model(inputs)
             
-            # Apply correction and denormalize to physical units
-            # Note: Only translation is normalized; quaternions stay as unit quaternions
-            targets_normalized = (targets - target_mean) / target_std
-            corrected_normalized = targets_normalized + correction
-            outputs_denorm = corrected_normalized * target_std + target_mean
+            # Scale correction to physical units and apply to targets
+            correction_physical = correction * correction_scale
+            corrected_pose = targets + correction_physical
             
-            # Renormalize quaternion to unit length (network may drift from unit norm)
+            # Renormalize quaternion to unit length (correction may drift from manifold)
             # Create new tensor (don't modify in-place)
-            trans_part = outputs_denorm[:, :3]
-            quat_part = outputs_denorm[:, 3:7]
+            trans_part = corrected_pose[:, :3]
+            quat_part = corrected_pose[:, 3:7]
             quat_norm = torch.norm(quat_part, dim=1, keepdim=True)
             quat_normalized = quat_part / quat_norm
-            outputs_denorm = torch.cat([trans_part, quat_normalized], dim=1)
+            corrected_pose = torch.cat([trans_part, quat_normalized], dim=1)
 
             # Geometric consistency loss with metrics
-            loss_result = criterion(outputs_denorm, t2_measured, targets)  # Include targets for metrics
+            loss_result = criterion(corrected_pose, t2_measured, targets)  # Include targets for metrics
             if isinstance(loss_result, tuple):
                 loss, metrics = loss_result
                 # Accumulate metrics
@@ -277,12 +270,20 @@ def action_train(
         avg_t2_trans=avg_t2_trans, avg_t2_quat=avg_t2_quat
     )
     print(f"  Regularization schedule: {config.regularization_weight_start:.2f} → {config.regularization_weight_end:.2f} over {config.regularization_decay_epochs} epochs")
+    if config.percentile_loss_weight > 0:
+        mean_weight = 1.0 - config.percentile_loss_weight
+        print(f"  Geometric loss: {mean_weight:.1%} mean + {config.percentile_loss_weight:.1%} p{config.percentile_loss_target} (robust to outliers)")
+    else:
+        print(f"  Geometric loss: 100% mean (standard average)")
 
     optimizer = optim.Adam(model.parameters(), lr=learning_rate)
     
-    # Create gradient scaler for mixed precision training
-    scaler = torch.amp.GradScaler('cuda')
-    print("Using automatic mixed precision (FP16) training for better GPU utilization")
+    # Create gradient scaler for mixed precision training (even if disabled, scaler is no-op)
+    scaler = torch.amp.GradScaler('cuda', enabled=config.use_mixed_precision)
+    if config.use_mixed_precision:
+        print("Using automatic mixed precision (FP16) for forward pass (FP32 gradients/weights)")
+    else:
+        print("Using full precision (FP32) training")
     print()
 
     # Create DataLoaders
@@ -314,6 +315,14 @@ def action_train(
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         model_name = f"bias_correction_{timestamp}"
 
+    # Setup TensorBoard writer
+    log_dir = Path(config.model_save_path).parent / "runs" / model_name
+    log_dir.mkdir(parents=True, exist_ok=True)
+    writer = SummaryWriter(log_dir=str(log_dir))
+    print(f"TensorBoard logs: {log_dir}")
+    print(f"  → Run: tensorboard --logdir {log_dir.parent}")
+    print()
+
     # Training loop
     print("=" * 60)
     print("Starting training...")
@@ -321,9 +330,8 @@ def action_train(
 
     best_val_loss = math.inf
 
-    # Get denormalization parameters from training dataset
-    target_mean = train_dataset.target_mean.to(device)
-    target_std = train_dataset.target_std.to(device)
+    # Get correction scale from training dataset
+    correction_scale = train_dataset.correction_scale.to(device)
 
     for epoch in range(1, num_epochs + 1):
         # Update regularization weight schedule (linearly decay from start to end)
@@ -342,11 +350,17 @@ def action_train(
         
         # Train for one epoch
         train_loss, _ = train_epoch(
-            model, train_loader, optimizer, criterion, scaler, target_mean, target_std
+            model, train_loader, optimizer, criterion, scaler, correction_scale
         )
 
         # Validate
-        val_loss, val_metrics = validate(model, val_loader, criterion, target_mean, target_std)
+        val_loss, val_metrics = validate(model, val_loader, criterion, correction_scale)
+
+        # Log to TensorBoard
+        writer.add_scalar('Loss/train', train_loss, epoch)
+        writer.add_scalar('Loss/val', val_loss, epoch)
+        writer.add_scalar('Hyperparameters/regularization_weight', reg_weight, epoch)
+        writer.add_scalar('Hyperparameters/learning_rate', optimizer.param_groups[0]['lr'], epoch)
 
         # Print progress (all losses are in mm)
         print(
@@ -357,14 +371,38 @@ def action_train(
 
         # Print detailed metrics if available
         if val_metrics:
-            geo_loss = val_metrics.get('geometric_loss', 0)
+            geo_loss = val_metrics.get('geometric_loss', 0)  # Blended loss (what network optimizes)
+            geo_mean = val_metrics.get('geometric_loss_mean', geo_loss)  # Pure mean
             target_dev = val_metrics.get('target_transform_deviation', None)
             reg_loss = val_metrics.get('regularization', 0)
             
-            print(f"  Geo Loss: {geo_loss:.3f}mm", end="")
+            # Print mean errors (show blend if percentile weighting is used)
+            if config.percentile_loss_weight > 0:
+                print(f"  Mean: {geo_mean:.3f}mm (Loss: {geo_loss:.3f}mm)", end="")
+            else:
+                print(f"  Mean: {geo_mean:.3f}mm", end="")
             if target_dev is not None:
                 print(f" (Raw: {target_dev:.3f}mm)", end="")
             print(f" | Reg: {reg_loss:.3f} (weight: {reg_weight:.3f})")
+            
+            # Log and print percentiles (worst-case guarantees)
+            percentile_strs = []
+            for p in config.error_percentiles:
+                geo_p = val_metrics.get(f'geo_p{p}', None)
+                raw_p = val_metrics.get(f'raw_p{p}', None)
+                if geo_p is not None and raw_p is not None:
+                    # Log to TensorBoard
+                    writer.add_scalar(f'Metrics/corrected_p{p}', geo_p, epoch)
+                    writer.add_scalar(f'Metrics/raw_p{p}', raw_p, epoch)
+                    percentile_strs.append(f"p{p}: {geo_p:.3f}mm (Raw: {raw_p:.3f}mm)")
+            if percentile_strs:
+                print(f"  {' | '.join(percentile_strs)}")
+            
+            # Log mean errors to TensorBoard
+            writer.add_scalar('Metrics/corrected_mean', geo_mean, epoch)
+            if target_dev is not None:
+                writer.add_scalar('Metrics/raw_mean', target_dev, epoch)
+            writer.add_scalar('Metrics/regularization', reg_loss, epoch)
 
         # Save best model
         if val_loss < best_val_loss:
@@ -383,6 +421,9 @@ def action_train(
     final_model_path = model_dir / f"{model_name}_final.pth"
     model.save(str(final_model_path))
 
+    # Close TensorBoard writer
+    writer.close()
+
     print()
     print("=" * 60)
     print("Training completed!")
@@ -390,5 +431,6 @@ def action_train(
     print(f"Best validation loss: {best_val_loss:.3f}mm")
     print(f"Models saved in: {model_dir}")
     print(f"  - Best model: {model_name}_best.pth")
+    print(f"TensorBoard logs: {log_dir}")
     print(f"  - Final model: {model_name}_final.pth")
     print("=" * 60)

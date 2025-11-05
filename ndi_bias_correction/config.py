@@ -18,12 +18,12 @@ config = types.SimpleNamespace(
     # Performance settings
     num_workers=4,  # Number of CPU threads for PyTorch (leave some cores free)
     # Neural network settings
-    num_layers=10,  # Number of hidden layers in the fully connected network
+    num_layers=5,  # Number of hidden layers in the fully connected network
     neurons_per_layer=2048,  # Number of neurons in each hidden layer
     learning_rate=0.0001,  # Learning rate for optimizer (reduced for large model + mixed precision)
     gradient_clip_max_norm=1.0,  # Maximum gradient norm for clipping (prevents exploding gradients)
     batch_size=2048,  # Batch size for training (larger=better GPU utilization)
-    num_epochs=100,  # Number of training epochs
+    num_epochs=1000,  # Number of training epochs
     device="cuda",  # Device to train on: 'cpu' or 'cuda'
     model_save_path=_base_dir / "models",  # Directory to save trained models
     validation_split=0.2,  # Fraction of data to use for validation
@@ -35,6 +35,14 @@ config = types.SimpleNamespace(
     # Noise filtering settings
     enable_noise_filter=True,  # Apply Savitzky-Golay filter to remove measurement noise (~0.2mm optical noise)
     noise_filter_window_size=31,  # Window size for filter (must be odd: 5, 7, 9, etc.)
+    # Mixed precision training
+    use_mixed_precision=False,  # Use FP16 for forward pass (faster, less memory, but may have gradient issues)
+    # Metrics settings
+    error_percentiles=[50, 95, 99],  # Percentiles to report for error distribution (median, 95th, 99th)
+    # Percentile-based loss (robust to outliers)
+    # Loss = (1-w)*mean + w*percentile - trades average accuracy for worst-case robustness
+    percentile_loss_weight=0.8,  # Weight for percentile term in loss (0.0=pure mean, 1.0=pure percentile)
+    percentile_loss_target=95,  # Which percentile to use in loss (typically 90, 95, or 99)
     # various epsilons to avoid divisions by 0
     eps_model=1e-8,
 )

@@ -63,19 +63,21 @@ class BiasCorrectionNetwork(nn.Module):
     def _initialize_weights(self):
         """Initialize network weights using Xavier initialization.
         
-        The final layer is scaled down to encourage small corrections initially,
-        since the network outputs corrections to be added to the input pose.
+        The final layer is initialized to zero to ensure network starts at identity.
         """
-        for i, module in enumerate(self.modules()):
-            if isinstance(module, nn.Linear):
-                nn.init.xavier_uniform_(module.weight)
-                if module.bias is not None:
-                    nn.init.zeros_(module.bias)
-                
-                # Scale down the final layer to start with very small corrections
-                # This makes the network behave like identity transform initially
-                if i == len(list(self.modules())) - 1:  # Last layer
-                    module.weight.data *= 0.01  # Scale down by 100x
+        # Get all Linear layers (not including container modules)
+        linear_layers = [m for m in self.modules() if isinstance(m, nn.Linear)]
+        
+        for i, module in enumerate(linear_layers):
+            nn.init.xavier_uniform_(module.weight)
+            if module.bias is not None:
+                nn.init.zeros_(module.bias)
+            
+            # Initialize final layer to output exactly zero (identity transform)
+            # This makes the network start at baseline performance
+            if i == len(linear_layers) - 1:  # Last Linear layer
+                nn.init.zeros_(module.weight)  # Zero weights = zero output
+                nn.init.zeros_(module.bias)    # Zero bias
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Forward pass through the network.

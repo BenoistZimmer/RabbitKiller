@@ -3,6 +3,12 @@ watchdog>=3.0.0  # File system event monitoring for efficient CSV detection
 
 # Neural network training dependencies
 torch>=2.0.0  # PyTorch for neural network training (includes all necessary array operations)
+tensorboard>=2.14.0  # TensorBoard for training metrics visualization
+scipy>=1.11.0  # Scientific computing (Savitzky-Golay filter, quaternion ops)
+
+# Parallel processing and hyperparameter optimization
+ray[default]>=2.8.0  # Distributed computing: parallel data loading, hyperparameter tuning
+ray[tune]>=2.8.0  # Ray Tune for hyperparameter optimization
 
 # Development tools
 black==25.1.0  # Code formatter

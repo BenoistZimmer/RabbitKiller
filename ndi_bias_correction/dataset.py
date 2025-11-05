@@ -380,24 +380,31 @@ class NDIDataset:
         validation_indices = [col_name_to_idx[col.name] for col in validation_cols]
         
         # Extract unnormalized raw pose from preprocessed data (before normalization/T2 removal)
-        self.targets = preprocessed_data[:, validation_indices].clone()
+        raw_pose_data = preprocessed_data[:, validation_indices].clone()
         
-        # Store normalization parameters ONLY for translation (first 3 columns)
-        # Quaternions (columns 3-6) should NOT be normalized - they're already unit norm
-        raw_pose_data = preprocessed_data[:, validation_indices]
+        # CRITICAL: Renormalize quaternions to unit length (raw measurements may not be exactly unit norm)
+        # This ensures targets match the quaternion renormalization done during training
+        quat_part = raw_pose_data[:, 3:7]
+        quat_norm = torch.norm(quat_part, dim=1, keepdim=True)
+        raw_pose_data[:, 3:7] = quat_part / quat_norm
         
-        # Translation normalization (columns 0-2: Tx, Ty, Tz)
-        trans_mean = raw_pose_data[:, :3].mean(dim=0, keepdim=True)
-        trans_std = raw_pose_data[:, :3].std(dim=0, keepdim=True, unbiased=False)
-        trans_std = torch.where(trans_std < config.eps_model, torch.ones_like(trans_std), trans_std)
+        self.targets = raw_pose_data
         
-        # Quaternion: no normalization (already unit norm, stays as-is)
-        quat_mean = torch.zeros((1, 4), device=self.device)  # No centering
-        quat_std = torch.ones((1, 4), device=self.device)    # No scaling
+        # Correction-scale normalization: scale by expected correction magnitude, not data statistics
+        # This makes the network learn corrections in a natural [-1, +1] range
+        # Translation: 2mm typical max correction (pessimistic estimate)
+        # Quaternion: 0.001 rad typical max correction (~0.057 degrees)
+        self.correction_scale = torch.tensor(
+            [[2.0, 2.0, 2.0, 0.001, 0.001, 0.001, 0.001]], 
+            device=self.device
+        )
         
-        # Combine: [trans_mean, quat_mean] and [trans_std, quat_std]
-        self.target_mean = torch.cat([trans_mean, quat_mean], dim=1)
-        self.target_std = torch.cat([trans_std, quat_std], dim=1)
+        # Show correction-scale normalization parameters
+        print(f"\nTarget (T1) correction-scale normalization:")
+        print(f"  Translation scale: [{self.correction_scale[0,0]:.1f}, {self.correction_scale[0,1]:.1f}, {self.correction_scale[0,2]:.1f}] mm")
+        print(f"  Quaternion scale: [{self.correction_scale[0,3]:.4f}, {self.correction_scale[0,4]:.4f}, {self.correction_scale[0,5]:.4f}, {self.correction_scale[0,6]:.4f}] rad")
+        print(f"  → Network output 1.0 = [{self.correction_scale[0,0]:.1f}, {self.correction_scale[0,1]:.1f}, {self.correction_scale[0,2]:.1f}] mm correction")
+        print(f"  → Network learns in natural [-1, +1] range for typical corrections")
 
         self.num_samples = len(self.inputs)
         self.data_loaded = True
@@ -494,8 +501,7 @@ class NDIDataset:
         train_dataset.inputs = self.inputs[train_indices]
         train_dataset.t2_measured = self.t2_measured[train_indices]
         train_dataset.targets = self.targets[train_indices]
-        train_dataset.target_mean = self.target_mean
-        train_dataset.target_std = self.target_std
+        train_dataset.correction_scale = self.correction_scale
         train_dataset.num_samples = len(train_indices)
         train_dataset.data_loaded = True
         train_dataset.device = self.device
@@ -505,8 +511,7 @@ class NDIDataset:
         val_dataset.inputs = self.inputs[val_indices]
         val_dataset.t2_measured = self.t2_measured[val_indices]
         val_dataset.targets = self.targets[val_indices]
-        val_dataset.target_mean = self.target_mean
-        val_dataset.target_std = self.target_std
+        val_dataset.correction_scale = self.correction_scale
         val_dataset.num_samples = len(val_indices)
         val_dataset.data_loaded = True
         val_dataset.device = self.device

@@ -4,23 +4,30 @@ Neural network training pipeline for correcting bias in NDI Vega Polaris positio
 
 ## Overview
 
-The NDI Vega Polaris sensor captures 6DOF (position and rotation) measurements using two methods:
-- **Field method**: Standard tracking used in production (less accurate)
-- **Reference method**: More robust ground truth (only usable in controlled environments)
+The NDI Vega Polaris position sensor tracks two rigidly-attached targets:
+- **NaviTracker (size3)**: 3-marker target, field-usable but tracking is biased
+- **5-spheres**: 5-marker reference target, accurate tracking but not field-deployable
 
-This project ingests measurement data from CSV files into a SQLite database to train a neural network that corrects field measurements to match reference accuracy.
+This project trains a neural network to correct bias in NaviTracker measurements by learning to maintain consistent geometric relationships with the 5-spheres reference. Measurements are ingested from CSV files into a SQLite database for training.
 
 ## Project Structure
 
 ```
 NDI_bias_correction/
-├── __init__.py          # Module initialization and utilities
-├── __main__.py          # Entry point and CLI
-├── config.py            # Configuration settings
-├── csv_inputs.py        # CSV file parsing and ingestion
-├── db_outputs.py        # Database storage operations
+├── __init__.py                 # Package initialization (triggers backend registration)
+├── __main__.py                 # Entry point and CLI
+├── storage_interface.py        # Abstract storage interface
+├── storage.py                  # Factory + registry + column definitions
+├── storage_sqlite.py           # SQLite implementation (auto-registers)
+├── csv_inputs.py               # CSV file parsing and ingestion
+├── dataset.py                  # PyTorch dataset loader
+├── model.py                    # Neural network definition
+├── loss.py                     # Loss function (RigidTransformConsistencyLoss)
+├── geometrics.py               # Quaternion operations and transforms
+├── action_feed.py              # CSV ingestion workflow
+├── action_train.py             # Training workflow
 ├── data/
-│   └── input/           # CSV files from C++ measurement module
+│   └── input/                  # CSV files from C++ measurement module
 └── NDI_bias_correction.sqlite  # Training data database
 ```
 
@@ -32,16 +39,17 @@ C++ Module → CSV Files → Python Ingestion → SQLite Database → Neural Net
 
 ## CSV Format
 
-Expected columns in input CSV files:
+Input CSV files contain 44 columns defined in `storage.py`:
 
-| Column | Type | Description |
-|--------|------|-------------|
-| `frame_id` | int | Batch identifier for grouping measurements |
-| `xNdi`, `yNdi`, `zNdi` | float | Field method position (mm) |
-| `RNdi`, `TNdi`, `LNdi` | float | Field method rotation (degrees) |
-| `xTarget`, `yTarget`, `zTarget` | float | Reference method position (mm) |
-| `RTarget`, `TTarget`, `LTarget` | float | Reference method rotation (degrees) |
-| `loss` | float | Error metric between field and reference |
+**Key columns**:
+- **RMS**: Root mean square error
+- **Raw measurements**: raw_pos.x/y/z (mm), raw_rot.u/v/w (rad), face_num
+- **Marker positions**: marker1/2/3.x/y/z (mm) - 3D coordinates of NaviTracker markers
+- **T2 witness transform**: 5spheres-ForS3-05Feb25_witness_inSIZE_Tx/Ty/Tz/Qw/Qx/Qy/Qz - rigid transform between targets
+- **Geometric features**: segment12/23/13 - distances between markers
+- **Angles**: angle marker1/2/3/sensor1/2 (deg) - visibility/orientation features
+
+**Note**: Rotations use quaternions [w,x,y,z] to avoid gimbal lock and provide smooth gradients for neural network training
 
 ## Usage
 
@@ -65,21 +73,19 @@ Edit `config.py` to customize:
 - `csv_directory`: Input CSV directory
 - `csv_files`: List of CSV files to process
 
-## Database Schema
+## Storage Architecture
 
-**Table: `plate_tests_data`**
+Uses an **abstract factory pattern** with self-registration:
 
-```sql
-CREATE TABLE plate_tests_data (
-    pk INTEGER PRIMARY KEY AUTOINCREMENT,
-    frame_id INTEGER,
-    xNdi REAL, yNdi REAL, zNdi REAL,
-    RNdi REAL, TNdi REAL, LNdi REAL,
-    xTarget REAL, yTarget REAL, zTarget REAL,
-    RTarget REAL, TTarget REAL, LTarget REAL,
-    loss REAL
-)
-```
+1. **`storage.py`**: Defines `StorageInterface` ABC + factory function `create_storage()` + registry
+2. **`storage_sqlite.py`**: Implements SQLite backend, auto-registers on import
+3. **`__init__.py`**: Imports `storage_sqlite` to trigger registration
+
+**Database Schema (`plate_tests_data` table)**:
+- Contains 42 columns (all `input_col_names` except Timestamp and Visibility)
+- Primary key: `pk INTEGER PRIMARY KEY AUTOINCREMENT`
+- Uses quaternions for rotations (Qw, Qx, Qy, Qz columns)
+- SQLite database location: `NDI_bias_correction.sqlite`
 
 ## Development
 
@@ -90,23 +96,20 @@ Use VS Code's Run and Debug panel with the provided configurations:
 - **NDI: Feed (Custom Pattern)**: Debug with custom pattern
 - **NDI: Feed (Specific File)**: Debug with specific file
 
-### Future Actions
+### Training
 
-- `train`: Train neural network on stored measurements
-- `evaluate`: Evaluate model performance
-- `export`: Export trained model for deployment
+Training is implemented via `action_train.py`. The neural network:
+- Outputs 7DOF (3 translation + 4 normalized quaternion)
+- Uses `RigidTransformConsistencyLoss` to maintain geometric consistency
+- Leverages quaternion averaging via eigenvalue decomposition
 
 ## Dependencies
 
-Current implementation uses Python standard library only:
-- `sqlite3`: Database operations
-- `csv`: CSV file parsing
-- `pathlib`: File path handling
-- `argparse`: Command-line interface
+- **Core**: `torch` (neural network), `pathlib` (stdlib)
+- **Storage**: `sqlite3` (only imported in `storage_sqlite.py`)
+- **Data**: Standard library for CSV parsing and file operations
 
-Future training module will require:
-- `torch`: Neural network framework
-- `numpy`: Numerical operations
+**Note**: `StorageInterface` is defined in `storage.py` - only `storage_sqlite.py` directly imports `sqlite3`
 
 ## License
 

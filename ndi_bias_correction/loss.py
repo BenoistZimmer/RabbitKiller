@@ -117,9 +117,17 @@ class RigidTransformConsistencyLoss(nn.Module):
         # Then: T1_raw * result
         p2 = transform_point_quat(p_after_t2_meas, t1_raw_trans, t1_raw_quat)
 
-        # 3. Geometric consistency loss
+        # 3. Geometric consistency loss (mean + percentile for robustness)
         geo_distances = torch.norm(p1 - p2, dim=1)
-        geo_loss = geo_distances.mean()
+        geo_mean = geo_distances.mean()
+        
+        # Optionally blend with percentile loss for worst-case robustness
+        if config.percentile_loss_weight > 0:
+            geo_percentile = torch.quantile(geo_distances, config.percentile_loss_target / 100.0)
+            # Weighted combination: (1-w)*mean + w*percentile
+            geo_loss = (1.0 - config.percentile_loss_weight) * geo_mean + config.percentile_loss_weight * geo_percentile
+        else:
+            geo_loss = geo_mean
         
         # 4. Regularization: penalize large corrections (stay close to raw measurement)
         # Translation difference (mm)
@@ -137,16 +145,31 @@ class RigidTransformConsistencyLoss(nn.Module):
         loss = geo_loss + self.regularization_weight * reg_loss
 
         # Metrics
+        # Compute percentiles for corrected errors (for worst-case analysis)
+        geo_percentiles = torch.quantile(geo_distances, 
+                                         torch.tensor(config.error_percentiles, device=geo_distances.device) / 100.0)
+        
         metrics = {
-            "geometric_loss": geo_loss.item(),  # Pure geometric loss (physical meaning)
-            "transform_deviation": geo_distances.mean().item(),  # Same as geometric_loss
+            "geometric_loss": geo_loss.item(),  # Blended loss (mean + percentile if enabled)
+            "geometric_loss_mean": geo_mean.item(),  # Pure mean (always computed)
+            "transform_deviation": geo_distances.mean().item(),  # Same as geometric_loss_mean
             "regularization": reg_loss.item(),
         }
+        
+        # Add percentile metrics for corrected errors
+        for i, percentile in enumerate(config.error_percentiles):
+            metrics[f"geo_p{percentile}"] = geo_percentiles[i].item()
 
         # Also compute baseline deviation (raw T1 with T2_avg vs raw T1 with T2_measured)
         # This shows what the deviation would be WITHOUT correction
         p_raw_avg = transform_point_quat(p_after_t2_avg, t1_raw_trans, t1_raw_quat)
         raw_distances = torch.norm(p_raw_avg - p2, dim=1)
         metrics["target_transform_deviation"] = raw_distances.mean().item()
+        
+        # Compute percentiles for raw (uncorrected) errors
+        raw_percentiles = torch.quantile(raw_distances,
+                                        torch.tensor(config.error_percentiles, device=raw_distances.device) / 100.0)
+        for i, percentile in enumerate(config.error_percentiles):
+            metrics[f"raw_p{percentile}"] = raw_percentiles[i].item()
 
         return loss, metrics
