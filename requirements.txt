@@ -3,7 +3,7 @@ watchdog>=3.0.0  # File system event monitoring for efficient CSV detection
 
 # Neural network training dependencies
 torch>=2.0.0  # PyTorch for neural network training (includes all necessary array operations)
-tensorboard>=2.14.0  # TensorBoard for training metrics visualization
+tensorboard>=2.18.0  # TensorBoard for training metrics visualization (compatible with protobuf 5.x from PyTorch 2.6+)
 scipy>=1.11.0  # Scientific computing (Savitzky-Golay filter, quaternion ops)
 
 # Parallel processing and hyperparameter optimization

@@ -40,11 +40,15 @@ class NDIDataset:
             database_path: Path to database/storage (default: from config)
             test_id: Optional test_id to filter data for specific test
             device: Device to store tensors on - 'cpu' or 'cuda' (default: from config)
+                   NOTE: For DataLoader with num_workers>0, data MUST be on CPU.
+                   PyTorch will handle GPU transfer with pin_memory=True.
             storage_backend: Type of storage backend ('sqlite' for now)
         """
         self.database_path = database_path or config.database_path
         self.test_id = test_id
-        self.device = device or config.device
+        # IMPORTANT: Force CPU for data storage when using DataLoader workers
+        # DataLoader will transfer to GPU efficiently with pin_memory=True
+        self.device = 'cpu'  # Always CPU, regardless of config.device
         self.storage_backend = storage_backend
         self.data_loaded = False
         self.inputs = None
@@ -415,6 +419,7 @@ class NDIDataset:
         
         print(f"Loaded {self.num_samples} samples from storage")
         print(f"Input shape: {self.inputs.shape} (without T2)")
+        print(f"Data stored on: {self.device}")
         print(f"T2 (witness) shape: {self.t2_measured.shape}")
         print(
             f"Expanded face-dependent columns: {config.num_faces} faces × "
@@ -434,6 +439,31 @@ class NDIDataset:
         print(f"  Quat std: [{t2_quat.std(dim=0)[0]:.4f}, {t2_quat.std(dim=0)[1]:.4f}, {t2_quat.std(dim=0)[2]:.4f}, {t2_quat.std(dim=0)[3]:.4f}]")
 
         return self.inputs, self.targets
+
+    def to_device(self, device: str):
+        """Move all data to specified device (CPU or GPU).
+        
+        Call this after load_data() to move preprocessed data to GPU for training.
+        This avoids repeated CPU→GPU transfers during training.
+        
+        Args:
+            device: Target device ('cpu' or 'cuda')
+        """
+        if not self.data_loaded:
+            raise RuntimeError("Must call load_data() before to_device()")
+        
+        print(f"Moving data from {self.device} to {device}...")
+        import time
+        t1 = time.time()
+        
+        self.inputs = self.inputs.to(device)
+        self.targets = self.targets.to(device)
+        self.t2_measured = self.t2_measured.to(device)
+        self.correction_scale = self.correction_scale.to(device)
+        self.device = device
+        
+        t2 = time.time()
+        print(f"  Data transfer complete ({t2-t1:.2f}s)")
 
     def get_batch(self, indices: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """Get a batch of data by indices.
@@ -498,9 +528,9 @@ class NDIDataset:
 
         # Create train dataset
         train_dataset = NDIDataset(self.database_path, self.test_id, self.device)
-        train_dataset.inputs = self.inputs[train_indices]
-        train_dataset.t2_measured = self.t2_measured[train_indices]
-        train_dataset.targets = self.targets[train_indices]
+        train_dataset.inputs = self.inputs[train_indices].contiguous()  # Ensure contiguous memory
+        train_dataset.t2_measured = self.t2_measured[train_indices].contiguous()
+        train_dataset.targets = self.targets[train_indices].contiguous()
         train_dataset.correction_scale = self.correction_scale
         train_dataset.num_samples = len(train_indices)
         train_dataset.data_loaded = True
@@ -508,9 +538,9 @@ class NDIDataset:
 
         # Create validation dataset
         val_dataset = NDIDataset(self.database_path, self.test_id, self.device)
-        val_dataset.inputs = self.inputs[val_indices]
-        val_dataset.t2_measured = self.t2_measured[val_indices]
-        val_dataset.targets = self.targets[val_indices]
+        val_dataset.inputs = self.inputs[val_indices].contiguous()  # Ensure contiguous memory
+        val_dataset.t2_measured = self.t2_measured[val_indices].contiguous()
+        val_dataset.targets = self.targets[val_indices].contiguous()
         val_dataset.correction_scale = self.correction_scale
         val_dataset.num_samples = len(val_indices)
         val_dataset.data_loaded = True
@@ -519,6 +549,12 @@ class NDIDataset:
         print(
             f"Split data: {train_dataset.num_samples} training, {val_dataset.num_samples} validation"
         )
+        
+        # Diagnostic: Check memory contiguity
+        print(f"Train dataset contiguity:")
+        print(f"  inputs: {train_dataset.inputs.is_contiguous()}")
+        print(f"  t2_measured: {train_dataset.t2_measured.is_contiguous()}")
+        print(f"  targets: {train_dataset.targets.is_contiguous()}")
 
         return train_dataset, val_dataset
 

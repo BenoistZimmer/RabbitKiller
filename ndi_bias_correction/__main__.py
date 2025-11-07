@@ -4,6 +4,7 @@ import torch
 
 from .action_feed import action_feed
 from .action_train import action_train
+from .action_tune import action_tune
 from .config import config
 
 # Limit PyTorch CPU thread usage to avoid overwhelming the system
@@ -14,12 +15,12 @@ torch.set_num_interop_threads(config.num_workers)
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
-        description="NDI Bias Correction - CSV ingestion and neural network training"
+        description="NDI Bias Correction - CSV ingestion, training, and hyperparameter optimization"
     )
     parser.add_argument(
         "action",
-        choices=["feed", "train"],
-        help="Action to perform: feed (ingest CSV files) or train (train neural network)",
+        choices=["feed", "train", "tune"],
+        help="Action to perform: feed (ingest CSV), train (train network), tune (hyperparameter search)",
     )
 
     # Feed action arguments
@@ -73,6 +74,23 @@ if __name__ == "__main__":
         help="[train] Name for saved model (default: timestamped name)",
     )
 
+    # Tune action arguments
+    parser.add_argument(
+        "--num-samples",
+        type=int,
+        help="[tune] Number of trials to run (default: from tune_config)",
+    )
+    parser.add_argument(
+        "--max-epochs",
+        type=int,
+        help="[tune] Maximum epochs per trial (default: from tune_config)",
+    )
+    parser.add_argument(
+        "--grace-period",
+        type=int,
+        help="[tune] Grace period before ASHA can stop trials (default: from tune_config)",
+    )
+
     args = parser.parse_args()
 
     if args.action == "feed":
@@ -89,4 +107,10 @@ if __name__ == "__main__":
             validation_split=args.validation_split,
             save_every=args.save_every,
             model_name=args.model_name,
+        )
+    elif args.action == "tune":
+        action_tune(
+            num_samples=args.num_samples,
+            max_epochs=args.max_epochs,
+            grace_period=args.grace_period,
         )

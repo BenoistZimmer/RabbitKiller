@@ -17,10 +17,10 @@ config = types.SimpleNamespace(
     num_faces=3,  # Number of faces on NaviTracker (1 or 3)
     # Performance settings
     num_workers=4,  # Number of CPU threads for PyTorch (leave some cores free)
+    num_filter_workers=20,  # Number of CPU cores for parallel noise filtering (can be high, it's preprocessing)
     # Neural network settings
     num_layers=5,  # Number of hidden layers in the fully connected network
     neurons_per_layer=2048,  # Number of neurons in each hidden layer
-    learning_rate=0.0001,  # Learning rate for optimizer (reduced for large model + mixed precision)
     gradient_clip_max_norm=1.0,  # Maximum gradient norm for clipping (prevents exploding gradients)
     batch_size=2048,  # Batch size for training (larger=better GPU utilization)
     num_epochs=1000,  # Number of training epochs
@@ -37,12 +37,30 @@ config = types.SimpleNamespace(
     noise_filter_window_size=31,  # Window size for filter (must be odd: 5, 7, 9, etc.)
     # Mixed precision training
     use_mixed_precision=False,  # Use FP16 for forward pass (faster, less memory, but may have gradient issues)
-    # Metrics settings
-    error_percentiles=[50, 95, 99],  # Percentiles to report for error distribution (median, 95th, 99th)
+    # Metrics settings - list of (percentile, is_major) tuples
+    # Major metrics appear in separate TensorBoard category for easy access
+    error_percentiles=[
+        (50, False),   # Median - informative but not critical
+        (95, True),    # 95th percentile - MAJOR: worst-case guarantee for clinical use
+        (99, True),    # 99th percentile - MAJOR: outlier detection
+    ],
     # Percentile-based loss (robust to outliers)
     # Loss = (1-w)*mean + w*percentile - trades average accuracy for worst-case robustness
     percentile_loss_weight=0.8,  # Weight for percentile term in loss (0.0=pure mean, 1.0=pure percentile)
     percentile_loss_target=95,  # Which percentile to use in loss (typically 90, 95, or 99)
+    # Early stopping settings (patience-based validation plateau detection)
+    # UPDATED: Increased for slow final convergence phase (was stopping too early at 22-27 epochs)
+    early_stopping_patience=100,  # Stop if no improvement for this many epochs (0 = disabled)
+    early_stopping_min_delta=0.00001,  # Minimum change in validation loss to count as improvement (mm) - 10x more sensitive
+    early_stopping_restore_best=True,  # Restore best weights after stopping (vs. keep final)
+    # Learning rate parameters (ReduceLROnPlateau - automatically reduce LR when validation plateaus)
+    learning_rate=0.01,  # Initial learning rate for optimizer (increased from 0.001 since scheduler will reduce it)
+    use_lr_scheduler=True,  # Enable/disable learning rate scheduler
+    lr_scheduler_type="plateau",  # Type: "plateau", "step", "cosine", or None
+    lr_scheduler_factor=0.5,  # ReduceLROnPlateau: multiply LR by this when plateau detected (0.5 = halve LR)
+    lr_scheduler_patience=10,  # ReduceLROnPlateau: epochs without improvement before reducing LR
+    lr_scheduler_min_lr=1e-6,  # Minimum learning rate (stop reducing below this)
+    lr_scheduler_threshold=0.00001,  # ReduceLROnPlateau: min improvement to count as "progress" (same as early_stopping_min_delta)
     # various epsilons to avoid divisions by 0
     eps_model=1e-8,
 )

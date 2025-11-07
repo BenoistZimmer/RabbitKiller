@@ -129,32 +129,42 @@ class BiasCorrectionNetwork(nn.Module):
         """
         return sum(p.numel() for p in self.parameters() if p.requires_grad)
 
-    def save(self, filepath: str):
-        """Save model weights to file.
+    def save(self, filepath: str, epoch: int = None, optimizer_state: dict = None, best_val_loss: float = None):
+        """Save model weights and training state to file.
 
         Args:
             filepath: Path to save the model
+            epoch: Current epoch number (for resuming training)
+            optimizer_state: Optimizer state dict (for resuming training)
+            best_val_loss: Best validation loss so far (for resuming training)
         """
-        torch.save(
-            {
-                "model_state_dict": self.state_dict(),
-                "input_size": self.input_size,
-                "output_size": self.output_size,
-            },
-            filepath,
-        )
+        checkpoint = {
+            "model_state_dict": self.state_dict(),
+            "input_size": self.input_size,
+            "output_size": self.output_size,
+        }
+        
+        # Add training state if provided (for resuming)
+        if epoch is not None:
+            checkpoint["epoch"] = epoch
+        if optimizer_state is not None:
+            checkpoint["optimizer_state_dict"] = optimizer_state
+        if best_val_loss is not None:
+            checkpoint["best_val_loss"] = best_val_loss
+        
+        torch.save(checkpoint, filepath)
         print(f"Model saved to {filepath}")
 
     @classmethod
-    def load(cls, filepath: str, device: str = None) -> "BiasCorrectionNetwork":
-        """Load model weights from file.
+    def load(cls, filepath: str, device: str = None) -> tuple["BiasCorrectionNetwork", dict]:
+        """Load model weights and training state from file.
 
         Args:
             filepath: Path to the saved model
             device: Device to load model on - 'cpu' or 'cuda' (default: from config)
 
         Returns:
-            Loaded BiasCorrectionNetwork model
+            Tuple of (loaded model, training_state dict with keys: epoch, optimizer_state_dict, best_val_loss)
         """
         device = device or config.device
         checkpoint = torch.load(filepath, map_location=device)
@@ -167,5 +177,18 @@ class BiasCorrectionNetwork(nn.Module):
         model = model.to(device)
         model.eval()
 
+        # Extract training state if available
+        training_state = {
+            "epoch": checkpoint.get("epoch", 0),
+            "optimizer_state_dict": checkpoint.get("optimizer_state_dict", None),
+            "best_val_loss": checkpoint.get("best_val_loss", float('inf')),
+        }
+
         print(f"Model loaded from {filepath}")
-        return model
+        if training_state["epoch"] > 0:
+            print(f"  Last completed epoch: {training_state['epoch']}")
+            print(f"  Best validation loss: {training_state['best_val_loss']:.4f}mm")
+        else:
+            print(f"  No training state found (old checkpoint format)")
+        
+        return model, training_state
