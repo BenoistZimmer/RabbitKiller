@@ -18,7 +18,7 @@ def ingest_csv(csv_path):
     - Raw rotation: raw_rot.Qw/Qx/Qy/Qz(quaternion in radians)
     - Face number: face_num
     - Marker positions: marker1/2/3.x/y/z(mm)
-    - Witness transform: 5spheres-ForS3-05Feb25_witness_inSIZE_Tx/Ty/Tz/Qw/Qx/Qy/Qz (translation + quaternion)
+    - Witness transform: 4spheres-ForS6-B_05Feb25_witness_inSIZE_Tx/Ty/Tz/Qw/Qx/Qy/Qz (translation + quaternion)
     - Segments: segment12, segment23, segment13
     - Angles: angle marker1/2/3/sensor1/2(deg)
 
@@ -58,26 +58,50 @@ def _process_csv_file(csv_path):
         OSError: If file cannot be read
         csv.Error: If CSV parsing fails
     """
+    # Extract experiment name from filename (without extension)
+    experiment_name = csv_path.stem
+    
     with open(csv_path, "r", newline="", encoding="utf-8") as csvfile:
         reader = csv.DictReader(csvfile, delimiter=config.csv_delimiter)
 
-        missing_cols = [col for col in required_cols if col not in reader.fieldnames]
+        # Check for Position column
+        csv_required_cols = [col for col in required_cols if col != 'experiment_name']
+        missing_cols = [col for col in csv_required_cols if col not in reader.fieldnames]
         if missing_cols:
             raise ValueError(f"Missing required columns: {missing_cols}")
 
-        return _read_measurements_from_csv(reader)
+        return _read_measurements_from_csv(reader, experiment_name)
 
 
-def _read_measurements_from_csv(reader):
+def _read_measurements_from_csv(reader, experiment_name):
     """Read and parse measurements from CSV reader.
 
     Args:
         reader (csv.DictReader): CSV reader object
+        experiment_name (str): Name of experiment (from CSV filename)
     """
 
     measurements = []
     for row in reader:
         try:
+            # Parse measurement from row
+            measurement = {}
+            for col_name in required_cols:
+                if col_name == 'experiment_name':
+                    # Added from filename, not CSV
+                    measurement[col_name] = experiment_name
+                elif col_name == 'Position':
+                    # Convert "In movement" to -1, otherwise parse as int
+                    pos_value = row[col_name].strip()
+                    if pos_value.lower() == 'in movement':
+                        measurement[col_name] = -1
+                    else:
+                        measurement[col_name] = int(pos_value)
+                else:
+                    # Parse as float
+                    measurement[col_name] = float(row[col_name])
+            measurements.append(measurement)
+        except ValueError as e:
             measure_visibility_col = next(
                 col for col in reader.fieldnames if "visibility" in col.lower()
             )

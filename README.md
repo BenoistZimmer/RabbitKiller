@@ -45,7 +45,7 @@ Input CSV files contain 44 columns defined in `storage.py`:
 - **RMS**: Root mean square error
 - **Raw measurements**: raw_pos.x/y/z (mm), raw_rot.u/v/w (rad), face_num
 - **Marker positions**: marker1/2/3.x/y/z (mm) - 3D coordinates of NaviTracker markers
-- **T2 witness transform**: 5spheres-ForS3-05Feb25_witness_inSIZE_Tx/Ty/Tz/Qw/Qx/Qy/Qz - rigid transform between targets
+- **T2 witness transform**: 4spheres-ForS6-B_05Feb25_witness_inSIZE_Tx/Ty/Tz/Qw/Qx/Qy/Qz - rigid transform between targets
 - **Geometric features**: segment12/23/13 - distances between markers
 - **Angles**: angle marker1/2/3/sensor1/2 (deg) - visibility/orientation features
 

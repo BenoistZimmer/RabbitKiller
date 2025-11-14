@@ -114,6 +114,62 @@ class StorageInterface(ABC):
     @abstractmethod
     def close(self):
         """Close any open connections/resources."""
+    
+    @abstractmethod
+    def cache_table_exists(self, table_name: str) -> bool:
+        """Check if a cache table exists.
+        
+        Args:
+            table_name: Name of the cache table
+            
+        Returns:
+            True if table exists, False otherwise
+        """
+    
+    @abstractmethod
+    def create_cache_table(self, table_name: str, columns: dict[str, str]):
+        """Create a cache table with specified schema.
+        
+        Args:
+            table_name: Name of the cache table to create
+            columns: Dictionary mapping column names to SQL types (e.g., {'id': 'INTEGER', 'data': 'BLOB'})
+        """
+    
+    @abstractmethod
+    def clear_cache_table(self, table_name: str):
+        """Clear all data from a cache table.
+        
+        Args:
+            table_name: Name of the cache table to clear
+        """
+    
+    @abstractmethod
+    def drop_cache_table(self, table_name: str):
+        """Drop a cache table entirely.
+        
+        Args:
+            table_name: Name of the cache table to drop
+        """
+    
+    @abstractmethod
+    def save_to_cache(self, table_name: str, data: dict[str, Any]):
+        """Save data to a cache table.
+        
+        Args:
+            table_name: Name of the cache table
+            data: Dictionary mapping column names to values
+        """
+    
+    @abstractmethod
+    def load_from_cache(self, table_name: str) -> list[dict[str, Any]]:
+        """Load all data from a cache table.
+        
+        Args:
+            table_name: Name of the cache table
+            
+        Returns:
+            List of dictionaries, one per row
+        """
 
     def __enter__(self):
         return self
@@ -125,11 +181,15 @@ class StorageInterface(ABC):
 # Column schema definition
 # Each column is defined with its usage across the pipeline
 COLUMN_SCHEMA = [
-    # Metadata columns (CSV only, not stored)
+    # Metadata columns (CSV only, not stored) or grouping columns
     ColumnDefinition("Timestamp", in_csv=True, in_database=False, is_network_input=False, 
                     description="Timestamp of measurement"),
     ColumnDefinition("Visibility", in_csv=True, in_database=False, is_network_input=False,
                     description="Marker visibility flag"),
+    ColumnDefinition("Position", in_csv=True, in_database=True, is_network_input=False,
+                    description="Position indicator: -1 for 'In movement', 0-53 for static positions"),
+    ColumnDefinition("experiment_name", in_csv=False, in_database=True, is_network_input=False,
+                    description="Experiment name derived from CSV filename for T2 grouping"),
     
     # Basic measurements (network inputs)
     ColumnDefinition("RMS", is_network_input=True, description="NDI instantaneous RMS of the NaviTrackER"),
@@ -157,19 +217,19 @@ COLUMN_SCHEMA = [
     ColumnDefinition("marker3.z(mm)", is_network_input=True, is_face_dependent=True, description="Marker 3 Z position"),
     
     # T2 transform: 5-spheres position in NaviTracker frame (used in loss, not network input)
-    ColumnDefinition("5spheres-ForS3-05Feb25_witness_inSIZE_Tx", 
+    ColumnDefinition("4spheres-ForS6-B_05Feb25_witness_inSIZE_Tx", 
                     for_loss_computation=True, description="T2 translation X"),
-    ColumnDefinition("5spheres-ForS3-05Feb25_witness_inSIZE_Ty",
+    ColumnDefinition("4spheres-ForS6-B_05Feb25_witness_inSIZE_Ty",
                     for_loss_computation=True, description="T2 translation Y"),
-    ColumnDefinition("5spheres-ForS3-05Feb25_witness_inSIZE_Tz",
+    ColumnDefinition("4spheres-ForS6-B_05Feb25_witness_inSIZE_Tz",
                     for_loss_computation=True, description="T2 translation Z"),
-    ColumnDefinition("5spheres-ForS3-05Feb25_witness_inSIZE_Qw",
+    ColumnDefinition("4spheres-ForS6-B_05Feb25_witness_inSIZE_Qw",
                     for_loss_computation=True, description="T2 quaternion W"),
-    ColumnDefinition("5spheres-ForS3-05Feb25_witness_inSIZE_Qx",
+    ColumnDefinition("4spheres-ForS6-B_05Feb25_witness_inSIZE_Qx",
                     for_loss_computation=True, description="T2 quaternion X"),
-    ColumnDefinition("5spheres-ForS3-05Feb25_witness_inSIZE_Qy",
+    ColumnDefinition("4spheres-ForS6-B_05Feb25_witness_inSIZE_Qy",
                     for_loss_computation=True, description="T2 quaternion Y"),
-    ColumnDefinition("5spheres-ForS3-05Feb25_witness_inSIZE_Qz",
+    ColumnDefinition("4spheres-ForS6-B_05Feb25_witness_inSIZE_Qz",
                     for_loss_computation=True, description="T2 quaternion Z"),
     
     # Geometric features (face-dependent: distance between markers depends on which face)

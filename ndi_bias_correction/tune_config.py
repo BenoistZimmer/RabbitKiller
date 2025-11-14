@@ -23,16 +23,17 @@ SEARCH_SPACE = {
     # NEURAL NETWORK ARCHITECTURE
     # -------------------------------------------------------------------------
     # Network depth: How many hidden layers?
-    "num_layers": tune.choice([3, 4, 5, 6]),
+    "num_layers": tune.choice([3, 4, 5]),
     
     # Network width: How many neurons per layer?
-    "neurons_per_layer": tune.choice([64, 128, 512, 1024, 2048]),
+    "neurons_per_layer": tune.choice([64,  2048]),
     
     # -------------------------------------------------------------------------
     # OPTIMIZATION HYPERPARAMETERS
     # -------------------------------------------------------------------------
-    # Learning rate: Log-uniform search (orders of magnitude)
-    #"learning_rate": tune.loguniform(1e-5, 1e-3),
+    # Learning rate: Most impactful parameter for convergence
+    # Testing 0.001 (conservative, stable) vs 0.01 (moderate, faster convergence)
+    "learning_rate": tune.choice([0.001, 0.01]),
     
     # Batch size: Powers of 2 for GPU efficiency
     #"batch_size": tune.choice([512, 1024, 2048, 4096]),
@@ -66,23 +67,20 @@ SEARCH_SPACE = {
     #"noise_filter_window_size": tune.choice([11, 21, 31, 51]),
     
     # -------------------------------------------------------------------------
-    # EARLY STOPPING - TUNED FOR SLOW CONVERGENCE
+    # EARLY STOPPING - TUNED FOR WEEKEND RUN
     # -------------------------------------------------------------------------
     # Patience: How many epochs without improvement before stopping?
     # Min delta: Minimum improvement to count as "progress"
     # 
-    # PROBLEM IDENTIFIED: Default patience=20, min_delta=0.0001mm stopped trials
-    # at 22-27 epochs because slow final convergence phase (0.00005mm/epoch) 
-    # was smaller than min_delta threshold.
+    # UPDATED FOR WEEKEND RUN: Very conservative to ensure thorough exploration
+    #   - patience: 200 (allow very slow final convergence)
+    #   - min_delta: 0.000001mm (1 micrometer - extremely sensitive)
     # 
-    # SOLUTION: Increase BOTH parameters for slow convergence:
-    #   - patience: 20 → 100 (allow 100 epochs of micro-improvements)
-    #   - min_delta: 0.0001mm → 0.00001mm (10x more sensitive)
-    # 
-    # This allows trials to run through slow final convergence while still
-    # stopping when truly plateaued (100 epochs with <0.00001mm improvement)
-    "early_stopping_patience": 100,      # Up from 20 - allow slow final convergence
-    "early_stopping_min_delta": 0.00001, # Up from 0.0001mm - 10x more sensitive
+    # This ensures trials will run for a LONG time and only stop when truly
+    # plateaued. Better to take the full weekend on fewer trials with high
+    # quality results than rush through many trials that stop prematurely.
+    "early_stopping_patience": 200,      # Very patient - allow extremely slow convergence
+    "early_stopping_min_delta": 0.000001, # Extremely sensitive - 1 micrometer
 }
 
 
@@ -102,16 +100,33 @@ SEARCH_SPACE = {
 # ==============================================================================
 
 # Resources per trial - adjust based on your hardware
+# 
+# UPDATED: Fractional GPU allocation for better utilization with light models
+# When testing small networks (3-4 layers, 64-128 neurons), they only use ~10% GPU
+# With optimized architecture (3 layers × 64 neurons), we can pack even more trials!
+#
+# GPU allocation: 0.25 GPU per trial × 8 trials = 2 GPUs (full utilization)
+# CPU allocation: 3 cores per trial × 8 trials = 24 cores
+# Leaves 8 cores free for DataLoader workers (num_workers=4 × 8 trials could use up to 32, but workers are mostly idle)
+#
+# This maximizes throughput for small models while keeping GPU memory comfortable
+
 RESOURCES_PER_TRIAL = {
-    "cpu": 16,     # CPU cores per trial (16 × 2 trials = 32 cores total)
-    "gpu": 1,      # 1 GPU per trial = 2 parallel trials with 2 GPUs
+    "cpu": 3,      # CPU cores per trial (3 × 8 trials = 24 cores, leaves 8 free for DataLoader)
+    "gpu": 0.25,   # 0.25 GPU per trial = 8 parallel trials with 2 GPUs
 }
 
-# Alternative: Fractional GPUs for more parallelism
-# Useful if your model doesn't fully utilize GPU memory
+# Alternative: Moderate allocation (4 parallel trials, good balance)
 # RESOURCES_PER_TRIAL = {
-#     "cpu": 2,
-#     "gpu": 0.5,  # 2 trials per GPU = 4 parallel trials with 2 GPUs
+#     "cpu": 7,      # CPU cores per trial (7 × 4 trials = 28 cores, leaves 4 free)
+#     "gpu": 0.5,    # 0.5 GPU per trial = 4 parallel trials with 2 GPUs
+# }
+
+# Alternative: Conservative allocation (only 2 parallel trials for heavy models)
+# Use this if you see OOM errors or want to ensure heavy models run fast
+# RESOURCES_PER_TRIAL = {
+#     "cpu": 16,     # CPU cores per trial (16 × 2 trials = 32 cores total)
+#     "gpu": 1,      # 1 GPU per trial = 2 parallel trials with 2 GPUs
 # }
 
 
@@ -179,14 +194,35 @@ SEARCH_CONFIG = {
     #   - 16 samples: ~40 hours (8 pairs × 5 hours) - RECOMMENDED for weekend
     #   - 20 samples: ~50 hours (10 pairs × 5 hours) - needs full weekend
     # 
-    # TONIGHT TEST: Run 1 trial with lightest config (3 layers, 64 neurons) to verify
-    # full convergence timing. If it takes significantly less than 5 hours, increase
-    # num_samples accordingly.
-    "num_samples": 10,  # CHANGE TO 16 FOR WEEKEND (conservative estimate)
+    # WEEKEND CONFIGURATION: With very conservative patience (200), trials will
+    # run MUCH longer. But Ray Tune parallelizes with 4 trials simultaneously:
+    #   - Expected: 8-12 hours per trial (with very patient early stopping)
+    #   - 4 parallel trials (0.5 GPU each): 4 trials simultaneously
+    #   - Full weekend (~60 hours Fri evening to Mon morning): ~6-8 batches
+    #   - Total capacity: 24-32 trials minimum
+    # 
+    # SEARCH SPACE COVERAGE:
+    #   - 20 unique configs (4 depths × 5 widths)
+    #   - Classical random search: 2-5x combinations = 40-100 trials
+    #   - 50 trials = 2.5x coverage (good statistics, multiple tests per config)
+    # 
+    # REALISTIC FOR FULL WEEKEND: 50 samples
+    #   - ASHA will stop bad trials early (grace_period=500), freeing resources
+    #   - Mix of fast (3-5h) and slow (10-15h) trials
+    #   - Search space: 40 unique configs (4 depths × 5 widths × 2 LRs)
+    #   - 50 trials = 1.25x coverage per config (optimal for Bayesian learning)
+    #   - Bayesian optimization focuses on promising configs after ~12 random trials
+    #   - Comprehensive exploration of architecture and learning rate interaction
+    "num_samples": 50,  # WEEKEND: Bayesian optimization with 4-parallel execution
     
-    # Option 1: Random sampling (default, no extra dependencies)
-    # RECOMMENDED for first full-duration run to get unbiased baselines
-    "search_alg": None,
+    # Bayesian optimization (Optuna) - learns from trials and focuses on best regions
+    # After ~10 random trials, starts exploiting knowledge to test promising configs
+    # More efficient than pure random search for same number of trials
+    "search_alg": "optuna",
+    
+    # Option 2: Random sampling (no learning, pure exploration)
+    # Use this if you want completely unbiased sampling
+    #"search_alg": None,
     
     # Option 2: Bayesian optimization (install: pip install optuna)
     # Re-enable after getting baseline convergence data

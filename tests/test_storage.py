@@ -82,8 +82,8 @@ class TestStorageSchema(unittest.TestCase):
         
         # Verify all T2 columns are included
         col_names = [col.name for col in loss_cols]
-        self.assertIn("5spheres-ForS3-05Feb25_witness_inSIZE_Tx", col_names)
-        self.assertIn("5spheres-ForS3-05Feb25_witness_inSIZE_Qw", col_names)
+        self.assertIn("4spheres-ForS6-B_05Feb25_witness_inSIZE_Tx", col_names)
+        self.assertIn("4spheres-ForS6-B_05Feb25_witness_inSIZE_Qw", col_names)
 
     def test_get_columns_by_usage_validation(self):
         """Test getting columns used for validation baseline."""

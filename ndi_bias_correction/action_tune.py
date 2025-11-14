@@ -27,7 +27,6 @@ from ndi_bias_correction.config import config as base_config
 from ndi_bias_correction.dataset import NDIDataset
 from ndi_bias_correction.model import BiasCorrectionNetwork
 from ndi_bias_correction.loss import RigidTransformConsistencyLoss
-from ndi_bias_correction.geometrics import quaternion_average
 from ndi_bias_correction import tune_config
 from ndi_bias_correction.train_core import TrainingCallbacks, train_model
 
@@ -118,16 +117,11 @@ def train_trial(tune_params: dict):
     
     model = model.to(device)
     
-    # Compute average T2
-    all_t2 = torch.cat([train_dataset.t2_measured, val_dataset.t2_measured], dim=0)
-    avg_t2_trans = all_t2[:, :3].mean(dim=0)
-    avg_t2_quat = quaternion_average(all_t2[:, 3:7])
+    # Get per-experiment T2 lookup from dataset
+    t2_lookup = train_dataset.t2_lookup
     
     # Setup loss and optimizer
-    criterion = RigidTransformConsistencyLoss(
-        avg_t2_trans=avg_t2_trans,
-        avg_t2_quat=avg_t2_quat,
-    )
+    criterion = RigidTransformConsistencyLoss()
     optimizer = optim.Adam(model.parameters(), lr=trial_config.learning_rate)
     scaler = torch.amp.GradScaler('cuda', enabled=trial_config.use_mixed_precision)
     
@@ -159,6 +153,7 @@ def train_trial(tune_params: dict):
         scaler=scaler,
         correction_scale=correction_scale,
         config=trial_config,
+        t2_lookup=t2_lookup,
         callbacks=callbacks,
         start_epoch=1,
         max_epochs=max_epochs,

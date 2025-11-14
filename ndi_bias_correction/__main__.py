@@ -1,4 +1,10 @@
 import argparse
+import warnings
+
+# Suppress deprecation warnings BEFORE importing torch
+# (warnings are triggered during torch initialization and module imports)
+warnings.filterwarnings("ignore", message=".*pynvml package is deprecated.*")
+warnings.filterwarnings("ignore", message=".*verbose parameter is deprecated.*")
 
 import torch
 
@@ -9,8 +15,10 @@ from .config import config
 
 # Limit PyTorch CPU thread usage to avoid overwhelming the system
 # This prevents PyTorch from spawning 32 threads on a 32-core machine
-torch.set_num_threads(config.num_workers)
-torch.set_num_interop_threads(config.num_workers)
+# Use max(1, num_workers) to ensure positive integer for set_num_threads
+num_threads = max(1, config.num_workers)
+torch.set_num_threads(num_threads)
+torch.set_num_interop_threads(num_threads)
 
 
 if __name__ == "__main__":

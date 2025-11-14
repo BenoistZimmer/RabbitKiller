@@ -19,9 +19,68 @@ from ndi_bias_correction.config import config
 from ndi_bias_correction.dataset import NDIDataset
 from ndi_bias_correction.model import BiasCorrectionNetwork
 from ndi_bias_correction.loss import RigidTransformConsistencyLoss
-from ndi_bias_correction.geometrics import quaternion_average
 from ndi_bias_correction.hardware_monitor import HardwareMonitor
 from ndi_bias_correction.train_core import TrainingCallbacks, train_model
+
+
+def _compute_baseline_metrics(dataset, device):
+    """Compute baseline metrics from unfiltered data.
+    
+    This computes the geometric consistency loss using the identity transform
+    (no correction) to establish baseline performance that the neural network must beat.
+    
+    NOTE: We train on UNFILTERED data now. Filtering ground truth transforms T1 and T3
+    independently destroys their geometric relationship (T3 = T1 × T2). Unit test proved
+    filtering makes baseline 8x worse (48mm vs 6mm). Network learns from raw noisy data.
+    
+    Args:
+        dataset: Validation dataset (targets and t2_measured are unfiltered)
+        device: torch device for computation
+        
+    Returns:
+        Dict with p50, p95, p99 baseline metrics
+    """
+    from ndi_bias_correction.loss import RigidTransformConsistencyLoss
+    
+    # Get T2 lookup from dataset and convert to tensor indexed by experiment index
+    t2_lookup = dataset.t2_lookup
+    sorted_exp_names = sorted(t2_lookup.keys())
+    t2_list = [t2_lookup[name].to(device) for name in sorted_exp_names]
+    t2_tensor = torch.stack(t2_list)  # Shape: (num_experiments, 7)
+    
+    # Get batch_t2_avg for all samples
+    batch_t2_avg = t2_tensor[dataset.experiment_indices]  # Shape: (num_samples, 7)
+    
+    # Compute baseline: apply NO correction (targets are the raw T1)
+    # The loss function computes: ||T1_raw × T2_avg - T3_measured||
+    criterion = RigidTransformConsistencyLoss()
+    predictions = dataset.targets  # T1 raw (no correction = baseline)
+    
+    with torch.no_grad():
+        loss_result = criterion(
+            predictions,  # Using raw T1 as "corrected" (no correction applied)
+            dataset.t2_measured,  # T3 (unfiltered)
+            dataset.targets,  # T1 raw (for regularization term)
+            batch_t2_avg
+        )
+        
+        if isinstance(loss_result, tuple):
+            loss, metrics = loss_result
+            # Use geo_* metrics (measures geometric consistency)
+            p50 = metrics.get('geo_p50', loss.item())
+            p95 = metrics.get('geo_p95', p50 * 2)
+            p99 = metrics.get('geo_p99', p50 * 3)
+        else:
+            loss = loss_result
+            p50 = loss.item()
+            p95 = p50 * 2
+            p99 = p50 * 3
+    
+    return {
+        'p50': p50,
+        'p95': p95,
+        'p99': p99,
+    }
 
 
 class TensorBoardCallback(TrainingCallbacks):
@@ -74,8 +133,9 @@ class TensorBoardCallback(TrainingCallbacks):
                 if geo_p is not None:
                     self.writer.add_scalar(f'Metrics/corrected_p{p}', geo_p, epoch)
                 if raw_p is not None:
-                    self.writer.add_scalar(f'Metrics/raw_p{p}', raw_p, epoch)
+                    self.writer.add_scalar(f'Metrics/baseline_p{p}', raw_p, epoch)
                 
+                # Compute improvement vs baseline
                 if geo_p is not None and raw_p is not None and raw_p > 0:
                     improvement = ((raw_p - geo_p) / raw_p) * 100
                     category = '!Major' if is_major else 'Metrics'
@@ -98,7 +158,7 @@ class TensorBoardCallback(TrainingCallbacks):
                 
                 if geo_p is not None and raw_p is not None:
                     improvement = ((raw_p - geo_p) / raw_p) * 100
-                    print(f"  p{p:2d}: {geo_p:.3f}mm  (raw: {raw_p:.3f}mm)  →  {improvement:+.1f}% improvement")
+                    print(f"  p{p:2d}: {geo_p:.3f}mm  (baseline: {raw_p:.3f}mm)  →  {improvement:+.1f}% improvement")
         print(f"{'='*70}\n")
     
     def on_checkpoint(self, epoch, model, optimizer, best_val_loss):
@@ -122,7 +182,7 @@ class TensorBoardCallback(TrainingCallbacks):
         print(f"   Current epoch: {epoch}")
         print("=" * 70)
         
-        if self.config.early_stopping_restore_best:
+        if self.config.early_stopping_restore_best_weights:
             print(f"   Restoring best model weights from epoch {best_epoch}...")
             print("   ✓ Best weights restored")
         
@@ -133,7 +193,7 @@ class TensorBoardCallback(TrainingCallbacks):
     def on_training_end(self, model, optimizer, best_val_loss, final_epoch):
         """Save final model and print summary."""
         # Save final model (unless early stopping already restored best)
-        if not (self._stop_requested and self.config.early_stopping_restore_best):
+        if not (self._stop_requested and self.config.early_stopping_restore_best_weights):
             final_model_path = self.model_dir / f"{self.model_name}_final.pth"
             model.save(str(final_model_path), epoch=final_epoch,
                        optimizer_state=optimizer.state_dict(), best_val_loss=best_val_loss)
@@ -180,20 +240,30 @@ def action_train(
     
     # Load dataset
     print("Loading dataset...")
-    dataset = NDIDataset(device=device)  # Loads to CPU
+    dataset = NDIDataset(device=device)  # Load directly to training device
+    dataset.load_data()  # Explicit pre-load to ensure data is in memory
     train_dataset, val_dataset = dataset.split_train_validation(validation_split)
     
-    # Move data to GPU after preprocessing
-    if device == "cuda":
-        train_dataset.to_device(device)
-        val_dataset.to_device(device)
+    # Note: Data is on device (GPU if available), no transfer needed during training
+    # DataLoader will return GPU tensors directly without copying
     
     # Determine input/output sizes
     input_size = train_dataset.inputs.shape[1]
-    output_size = 7  # 3 translation + 4 quaternion
+    output_size = 6  # 3 translation + 3 axis-angle rotation
     
     print(f"📊 Dataset: {len(train_dataset)} train, {len(val_dataset)} validation")
     print(f"   Input features: {input_size}")
+    print()
+    
+    # Compute baseline metrics once (unfiltered data)
+    print("Computing baseline metrics (one-time computation)...")
+    baseline_metrics = _compute_baseline_metrics(val_dataset, device)
+    print()
+    print("Baseline metrics (validation set, unfiltered data):")
+    print(f"  p50={baseline_metrics['p50']:.3f}mm, "
+          f"p95={baseline_metrics['p95']:.3f}mm, p99={baseline_metrics['p99']:.3f}mm")
+    print(f"  Note: Network trains on UNFILTERED data (must beat p95={baseline_metrics['p95']:.3f}mm)")
+    print(f"        Filtering ground truth T1/T3 destroys geometric consistency (proven by unit test)")
     print()
     
     # Create or resume model
@@ -221,56 +291,68 @@ def action_train(
         print(model.get_architecture_summary())
         print()
     
-    # Compute average T2
-    print("Computing average T2 (rigid transform: 5-spheres in size3 frame)...")
-    all_t2 = torch.cat([train_dataset.t2_measured, val_dataset.t2_measured], dim=0)
-    avg_t2_trans = all_t2[:, :3].mean(dim=0)
-    avg_t2_quat = quaternion_average(all_t2[:, 3:7])
-    
-    print(f"  Average T2 translation: [{avg_t2_trans[0]:.2f}, {avg_t2_trans[1]:.2f}, {avg_t2_trans[2]:.2f}] mm")
-    print(f"  Average T2 quaternion: [{avg_t2_quat[0]:.4f}, {avg_t2_quat[1]:.4f}, {avg_t2_quat[2]:.4f}, {avg_t2_quat[3]:.4f}]")
+    # Get per-experiment T2 lookup from dataset
+    t2_lookup = train_dataset.t2_lookup  # Dict: experiment_name -> T2_avg tensor
+    print(f"Using per-experiment T2 averages ({len(t2_lookup)} experiments)")
+    print("  (Computed from static positions only, see dataset loading)")
     print()
     
-    # Setup loss function
-    criterion = RigidTransformConsistencyLoss(
-        avg_t2_trans=avg_t2_trans,
-        avg_t2_quat=avg_t2_quat,
-    )
+    # Setup loss function (no longer takes T2_avg in constructor)
+    criterion = RigidTransformConsistencyLoss()
     
     # Setup optimizer
     optimizer = optim.Adam(model.parameters(), lr=learning_rate)
     if resuming_training and training_state["optimizer_state_dict"] is not None:
         optimizer.load_state_dict(training_state["optimizer_state_dict"])
     
-    # Setup learning rate scheduler
-    lr_scheduler = None
-    if config.use_lr_scheduler and config.lr_scheduler_type == "plateau":
-        lr_scheduler = optim.lr_scheduler.ReduceLROnPlateau(
-            optimizer,
-            mode='min',  # Minimize validation loss
-            factor=config.lr_scheduler_factor,  # Reduce LR by this factor
-            patience=config.lr_scheduler_patience,  # Wait this many epochs before reducing
-            threshold=config.lr_scheduler_threshold,  # Min improvement to count as progress
-            min_lr=config.lr_scheduler_min_lr,  # Don't reduce below this
-            verbose=True,  # Print when LR is reduced
-        )
-        print(f"✓ Learning rate scheduler: ReduceLROnPlateau")
-        print(f"  Initial LR: {learning_rate}")
-        print(f"  Reduction factor: {config.lr_scheduler_factor}x every {config.lr_scheduler_patience} epochs without improvement")
-        print(f"  Minimum LR: {config.lr_scheduler_min_lr}")
-        print()
-    
     # Create gradient scaler
     scaler = torch.amp.GradScaler('cuda', enabled=config.use_mixed_precision)
     
-    # Create DataLoaders
-    train_loader = DataLoader(
-        train_dataset, batch_size=batch_size, shuffle=True,
-        num_workers=0, pin_memory=False
+    # Create fast GPU batch iterators (bypass DataLoader overhead)
+    # Since data is already on GPU and contiguous, we can just slice it directly
+    class FastGPUBatchIterator:
+        """Fast batch iterator for GPU-resident tensors, bypassing DataLoader overhead."""
+        def __init__(self, inputs, t2_measured, targets, exp_indices, batch_size, shuffle=True, dataset=None):
+            self.inputs = inputs
+            self.t2_measured = t2_measured
+            self.targets = targets
+            self.exp_indices = exp_indices
+            self.batch_size = batch_size
+            self.shuffle = shuffle
+            self.num_samples = len(inputs)
+            self.dataset = dataset  # Store reference to source dataset for unfiltered baseline
+            
+        def __iter__(self):
+            if self.shuffle:
+                # Shuffle indices on GPU
+                indices = torch.randperm(self.num_samples, device=self.inputs.device)
+            else:
+                indices = torch.arange(self.num_samples, device=self.inputs.device)
+            
+            # Yield batches
+            for start_idx in range(0, self.num_samples, self.batch_size):
+                end_idx = min(start_idx + self.batch_size, self.num_samples)
+                batch_indices = indices[start_idx:end_idx]
+                
+                yield (
+                    self.inputs[batch_indices],
+                    self.t2_measured[batch_indices],
+                    self.targets[batch_indices],
+                    self.exp_indices[batch_indices]
+                )
+        
+        def __len__(self):
+            return (self.num_samples + self.batch_size - 1) // self.batch_size
+    
+    train_loader = FastGPUBatchIterator(
+        train_dataset.inputs, train_dataset.t2_measured, 
+        train_dataset.targets, train_dataset.experiment_indices,
+        batch_size, shuffle=True, dataset=train_dataset
     )
-    val_loader = DataLoader(
-        val_dataset, batch_size=batch_size, shuffle=False,
-        num_workers=0, pin_memory=False
+    val_loader = FastGPUBatchIterator(
+        val_dataset.inputs, val_dataset.t2_measured,
+        val_dataset.targets, val_dataset.experiment_indices,
+        batch_size, shuffle=False, dataset=val_dataset
     )
     
     # Setup TensorBoard
@@ -312,6 +394,22 @@ def action_train(
     # Get correction scale
     correction_scale = train_dataset.correction_scale.to(device)
     
+    # Create learning rate scheduler if enabled
+    lr_scheduler = None
+    if config.use_lr_scheduler:
+        if config.lr_scheduler_type == "ReduceLROnPlateau":
+            lr_scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(
+                optimizer,
+                mode='min',
+                factor=config.lr_scheduler_factor,
+                patience=config.lr_scheduler_patience,
+                min_lr=config.lr_scheduler_min_lr,
+                verbose=True
+            )
+            print(f"✓ LR Scheduler: ReduceLROnPlateau (factor={config.lr_scheduler_factor}, patience={config.lr_scheduler_patience})")
+        else:
+            print(f"⚠ Unknown scheduler type: {config.lr_scheduler_type}")
+    
     # Training loop
     print("=" * 60)
     if resuming_training:
@@ -331,10 +429,11 @@ def action_train(
         scaler=scaler,
         correction_scale=correction_scale,
         config=config,
+        t2_lookup=t2_lookup,
         callbacks=callbacks,
+        lr_scheduler=lr_scheduler,
         start_epoch=start_epoch,
         max_epochs=num_epochs,
-        lr_scheduler=lr_scheduler,  # Pass the LR scheduler
     )
     
     # Cleanup
@@ -354,7 +453,7 @@ def action_train(
         print(f"Stopped at epoch: {final_epoch} (patience={config.early_stopping_patience})")
     print(f"Models saved in: {model_dir}")
     print(f"  - Best model: {model_name}_best.pth")
-    if not (callbacks._stop_requested and config.early_stopping_restore_best):
+    if not (callbacks._stop_requested and config.early_stopping_restore_best_weights):
         print(f"  - Final model: {model_name}_final.pth")
     print(f"TensorBoard logs: {log_dir}")
     print("=" * 60)

@@ -1,0 +1,106 @@
+Loading dataset...
+Filtering spheres_in_camera (absolute pose) with window_size=31...
+  Filtering translations with Savitzky-Golay filter...
+  Filtering rotations with SLERP-based approach...
+Ground truth filtering complete.
+
+Target (T1) correction-scale normalization:
+  Translation scale: [2.0, 2.0, 2.0] mm
+  Quaternion scale: [0.0010, 0.0010, 0.0010, 0.0010] rad
+  → Network output 1.0 = [2.0, 2.0, 2.0] mm correction
+  → Network learns in natural [-1, +1] range for typical corrections
+Loaded 1024207 samples from storage
+Input shape: torch.Size([1024207, 66]) (without T2)
+Data stored on: cpu
+T2 (witness) shape: torch.Size([1024207, 7])
+Expanded face-dependent columns: 3 faces × (1 mask + 18 columns: markers, segments, angles)
+Mask columns preserved at indices: [9, 28, 47]
+Device: cpu
+T2 translation statistics:
+  Mean: [-15.746, 36.871, -1702.563] mm
+  Std:  [171.395, 211.512, 154.285] mm
+  Range: [-2036.4, 615.7] mm
+T2 rotation statistics:
+  Quat std: [0.5962, 0.2328, 0.2586, 0.3079]
+
+Computing per-experiment T2 using SVD-based rigid registration...
+  S6-CS_SOAP - Plate Test Result.angles: 5849 static samples, residual=1.4735mm (excluded 11022 movement)
+  size6-01-1 - Plate Test Result.angles: 5757 static samples, residual=0.5698mm (excluded 10813 movement)
+  size6-01-2 - Plate Test Result.angles: 5757 static samples, residual=0.4580mm (excluded 10827 movement)
+  size6-02-1 - Plate Test Result.angles: 5695 static samples, residual=0.5362mm (excluded 10777 movement)
+  size6-02-2 - Plate Test Result.angles: 5845 static samples, residual=0.5028mm (excluded 10952 movement)
+  size6-03-1 - Plate Test Result.angles: 5854 static samples, residual=0.5252mm (excluded 10968 movement)
+  size6-03-2 - Plate Test Result.angles: 5712 static samples, residual=0.5067mm (excluded 10802 movement)
+  size6-04-1 - Plate Test Result.angles: 5655 static samples, residual=0.6190mm (excluded 10925 movement)
+  size6-04-2 - Plate Test Result.angles: 5655 static samples, residual=0.5616mm (excluded 10979 movement)
+  size6-05-1 - Plate Test Result.angles: 5698 static samples, residual=0.4947mm (excluded 10869 movement)
+  size6-05-2 - Plate Test Result.angles: 5732 static samples, residual=0.5018mm (excluded 10975 movement)
+  size6-06-1 - Plate Test Result.angles: 5674 static samples, residual=0.8378mm (excluded 10830 movement)
+  size6-06-2 - Plate Test Result.angles: 5691 static samples, residual=0.7924mm (excluded 11138 movement)
+  size6-07-1 - Plate Test Result.angles: 5658 static samples, residual=0.5372mm (excluded 10710 movement)
+  size6-07-2 - Plate Test Result.angles: 5683 static samples, residual=0.5384mm (excluded 10748 movement)
+  size6-08-1 - Plate Test Result.angles: 5687 static samples, residual=0.4038mm (excluded 10813 movement)
+  size6-08-2 - Plate Test Result.angles: 5666 static samples, residual=0.4068mm (excluded 10723 movement)
+  size6-09-1 - Plate Test Result.angles: 5716 static samples, residual=0.7017mm (excluded 11013 movement)
+  size6-09-2 - Plate Test Result.angles: 5685 static samples, residual=0.7057mm (excluded 10911 movement)
+  size6-10-1 - Plate Test Result.angles: 5799 static samples, residual=0.5128mm (excluded 11049 movement)
+  size6-10-2 - Plate Test Result.angles: 5828 static samples, residual=0.4499mm (excluded 11179 movement)
+  size6-11-1 - Plate Test Result.angles: 5858 static samples, residual=0.5615mm (excluded 11057 movement)
+  size6-11-2 - Plate Test Result.angles: 5858 static samples, residual=0.5717mm (excluded 11261 movement)
+  size6-12-1 - Plate Test Result.angles: 5757 static samples, residual=0.4635mm (excluded 11034 movement)
+  size6-12-2 - Plate Test Result.angles: 5792 static samples, residual=0.4640mm (excluded 11320 movement)
+  size6-13-1 - Plate Test Result.angles: 5858 static samples, residual=0.8000mm (excluded 10975 movement)
+  size6-13-2 - Plate Test Result.angles: 5858 static samples, residual=0.8626mm (excluded 10981 movement)
+  size6-14-1 - Plate Test Result.angles: 5757 static samples, residual=0.5552mm (excluded 10965 movement)
+  size6-14-2 - Plate Test Result.angles: 5755 static samples, residual=0.5585mm (excluded 11067 movement)
+  size6-15-1 - Plate Test Result.angles: 5858 static samples, residual=0.4314mm (excluded 10958 movement)
+  size6-15-2 - Plate Test Result.angles: 5858 static samples, residual=0.4599mm (excluded 10996 movement)
+  size6-16-1 - Plate Test Result.angles: 5847 static samples, residual=0.4923mm (excluded 10975 movement)
+  size6-16-2 - Plate Test Result.angles: 5822 static samples, residual=0.4697mm (excluded 10924 movement)
+  size6-17-1 - Plate Test Result.angles: 5858 static samples, residual=0.4993mm (excluded 11030 movement)
+  size6-17-2 - Plate Test Result.angles: 5858 static samples, residual=0.4867mm (excluded 10926 movement)
+  size6-18-1 - Plate Test Result.angles: 5858 static samples, residual=0.4396mm (excluded 10985 movement)
+  size6-18-2 - Plate Test Result.angles: 5858 static samples, residual=0.4796mm (excluded 10973 movement)
+  size6-19-1 - Plate Test Result.angles: 5858 static samples, residual=0.5101mm (excluded 11360 movement)
+  size6-19-2 - Plate Test Result.angles: 5858 static samples, residual=0.5408mm (excluded 11315 movement)
+  size6-20-1 - Plate Test Result.angles: 5804 static samples, residual=0.5304mm (excluded 11193 movement)
+  size6-20-2 - Plate Test Result.angles: 5764 static samples, residual=0.5141mm (excluded 11126 movement)
+  size6-21-1 - Plate Test Result.angles: 5858 static samples, residual=0.5244mm (excluded 10849 movement)
+  size6-21-2 - Plate Test Result.angles: 5858 static samples, residual=0.5070mm (excluded 11284 movement)
+  size6-22-1 - Plate Test Result.angles: 5858 static samples, residual=0.8119mm (excluded 11213 movement)
+  size6-22-2 - Plate Test Result.angles: 5757 static samples, residual=0.7966mm (excluded 11145 movement)
+  size6-23-1 - Plate Test Result.angles: 5858 static samples, residual=0.4421mm (excluded 10960 movement)
+  size6-23-2 - Plate Test Result.angles: 5853 static samples, residual=0.5547mm (excluded 10949 movement)
+  size6-24-1 - Plate Test Result.angles: 5858 static samples, residual=0.5505mm (excluded 11015 movement)
+  size6-24-2 - Plate Test Result.angles: 5850 static samples, residual=0.6554mm (excluded 10989 movement)
+  size6-25-1 - Plate Test Result.angles: 5858 static samples, residual=0.5202mm (excluded 10942 movement)
+  size6-25-2 - Plate Test Result.angles: 5858 static samples, residual=0.4740mm (excluded 10970 movement)
+  size6-26-1 - Plate Test Result.angles: 5858 static samples, residual=0.4927mm (excluded 10987 movement)
+  size6-26-2 - Plate Test Result.angles: 5858 static samples, residual=0.4958mm (excluded 10953 movement)
+  size6-27-1 - Plate Test Result.angles: 5858 static samples, residual=0.4741mm (excluded 10946 movement)
+  size6-27-2 - Plate Test Result.angles: 5858 static samples, residual=0.4516mm (excluded 10978 movement)
+  size6-28-1 - Plate Test Result.angles: 5851 static samples, residual=0.7112mm (excluded 10922 movement)
+  size6-28-2 - Plate Test Result.angles: 5858 static samples, residual=0.7741mm (excluded 10948 movement)
+  size6-29-1 - Plate Test Result.angles: 5858 static samples, residual=0.5591mm (excluded 10944 movement)
+  size6-29-2 - Plate Test Result.angles: 5858 static samples, residual=0.5512mm (excluded 10984 movement)
+  size6-30-1 - Plate Test Result.angles: 5858 static samples, residual=0.4711mm (excluded 10914 movement)
+  size6-30-2 - Plate Test Result.angles: 5858 static samples, residual=0.4691mm (excluded 10942 movement)
+Computed optimal T2 for 61 experiments using SVD
+  Total: 353929 static samples, 670278 movement samples
+  Experiment indices shape: torch.Size([1024207])
+Data loading took: 86.73s
+
+Dataset info:
+  Samples: 1024207
+  Input shape: torch.Size([1024207, 66])
+  Targets shape: torch.Size([1024207, 7])
+  T2 shape: torch.Size([1024207, 7])
+
+Creating DataLoader...
+DataLoader creation took: 0.00s
+
+Timing one iteration through data...
+  First batch shapes: inputs=torch.Size([2048, 66]), t2=torch.Size([2048, 7]), targets=torch.Size([2048, 7]), exp_idx=torch.Size([2048])
+10 batches took: 0.17s (0.017s per batch)
+
+Estimated full epoch time: 8.6s (0.1min)

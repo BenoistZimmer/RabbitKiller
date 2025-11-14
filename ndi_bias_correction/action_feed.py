@@ -241,7 +241,7 @@ def action_feed(csv_pattern, watch_mode=True, debounce_time=0.5):
 
     event_handler = CSVFileHandler(csv_pattern, debounce_time)
     observer = Observer()
-    observer.schedule(event_handler, str(watch_dir), recursive=False)
+    observer.schedule(event_handler, str(watch_dir), recursive=True)
     observer.start()
 
     try:

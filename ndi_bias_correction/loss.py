@@ -24,7 +24,7 @@ class RigidTransformConsistencyLoss(nn.Module):
     Given:
     - T1 = corrected size3 6D in camera frame (network output) - translation + Euler angles
     - T2 = measured spheres 6D in size3 frame (from database) - translation + quaternion
-    - T2_avg = average T2 across dataset (should be the true rigid relationship TODO proove that it's correct)
+    - T2_avg = average T2 PER EXPERIMENT using static positions (expert recommendation)
 
     Loss computation:
     1. Compute witness point using average: p1 = T1 * T2_avg * p_local
@@ -35,17 +35,14 @@ class RigidTransformConsistencyLoss(nn.Module):
     encouraging the network to output T1 that makes the geometry consistent.
     """
 
-    def __init__(self, avg_t2_trans: torch.Tensor, avg_t2_quat: torch.Tensor):
+    def __init__(self):
         """
-        Initialize loss function with average relative transform.
-
-        Args:
-            avg_t2_trans: (3,) tensor - Average T2 translation [Tx, Ty, Tz] in mm
-            avg_t2_quat: (4,) tensor - Average T2 rotation quaternion [Qw, Qx, Qy, Qz]
+        Initialize loss function.
+        
+        Note: T2_avg is now computed per-experiment and passed per-batch in forward().
+        This allows different experiments to have different T2 relationships.
         """
         super().__init__()
-        self.register_buffer("avg_t2_trans", avg_t2_trans)
-        self.register_buffer("avg_t2_quat", avg_t2_quat)
         self.register_buffer(
             "witness_local", torch.tensor([0.0, 0.0, 0.0])
         )  # Origin in 5-spheres local frame
@@ -65,57 +62,54 @@ class RigidTransformConsistencyLoss(nn.Module):
         self,
         predictions: torch.Tensor,
         t2_measured: torch.Tensor,
-        targets: torch.Tensor = None,
+        targets: torch.Tensor,
+        batch_t2_avg: torch.Tensor,
     ) -> tuple[torch.Tensor, dict[str, float]]:
         """
         Compute loss based on rigid transform consistency.
 
-        The key insight: if the rigid relationship is T2, then:
-        - camera_to_spheres = camera_to_size3 * size3_to_spheres
-        - camera_to_spheres = T1 * T2
+        New architecture with precomputed ground truth:
+        - T3_measured (t2_measured) = precomputed spheres pose in camera frame (absolute)
+        - T2_avg = average relative transform (spheres in NaviTracker frame)
+        - T1_corrected = network output (corrected NaviTracker in camera)
+        - T1_raw = raw input (uncorrected NaviTracker in camera)
 
-        For a corrected T1 with the average T2, the witness point should be at the SAME
-        camera position as the raw T1 with its measured T2:
-        - T1_corrected * T2_avg * p_local = T1_raw * T2_measured * p_local
+        Loss compares:
+        - p1 = T1_corrected × T2_avg × p_local (predicted spheres position)
+        - p2 = T3_measured × p_local (ground truth spheres position, independent)
 
         Args:
-            predictions: (batch_size, 7) - Predicted corrected T1 (size3 in camera) [Tx, Ty, Tz, Qw, Qx, Qy, Qz]
-            t2_measured: (batch_size, 7) - Measured T2 (spheres in size3) [Tx, Ty, Tz, Qw, Qx, Qy, Qz] from database
-            targets: (batch_size, 7) - Raw uncorrected T1 (size3 in camera) for computing reference point
+            predictions: (batch_size, 7) - Predicted corrected T1 (NaviTracker in camera) [Tx, Ty, Tz, Qw, Qx, Qy, Qz]
+            t2_measured: (batch_size, 7) - Precomputed T3 (spheres in camera, absolute) [Tx, Ty, Tz, Qw, Qx, Qy, Qz]
+            targets: (batch_size, 7) - Raw uncorrected T1 (NaviTracker in camera) for regularization
+            batch_t2_avg: (batch_size, 7) - Per-experiment average T2 (spheres in NaviTracker, relative) [Tx, Ty, Tz, Qw, Qx, Qy, Qz]
 
         Returns:
             Tuple of (loss, metrics_dict)
         """
-        if targets is None:
-            raise ValueError("targets (raw T1) must be provided for loss computation")
-        
         batch_size = predictions.shape[0]
 
-        # Split T1_corrected (network output) and T2_measured - both quaternions
+        # Split T1_corrected (network output) and T3_measured (ground truth) - both quaternions
         t1_corr_trans, t1_corr_quat = predictions[:, :3], predictions[:, 3:]
-        t2_meas_trans, t2_meas_quat = t2_measured[:, :3], t2_measured[:, 3:]
+        t3_meas_trans, t3_meas_quat = t2_measured[:, :3], t2_measured[:, 3:]  # Actually T3, but keeping param name
         
         # Split T1_raw (from raw measurements)
         t1_raw_trans, t1_raw_quat = targets[:, :3], targets[:, 3:]
 
-        # Expand T2_avg to batch size
-        t2_avg_trans = self.avg_t2_trans.unsqueeze(0).expand(batch_size, -1)
+        # Split batch_t2_avg (per-experiment averages of relative transform)
+        t2_avg_trans = batch_t2_avg[:, :3]
+        t2_avg_quat = batch_t2_avg[:, 3:]
 
-        # 1. Compute p1 = T1_corrected * T2_avg * p_local (where we WANT the witness to be)
-        # First: T2_avg * p_local
-        p_after_t2_avg = transform_point_quat(
-            self.witness_local, t2_avg_trans, self.avg_t2_quat
-        )
-        # Then: T1_corrected * result
+        # 1. Compute p1 = T1_corrected × T2_avg × p_local (predicted spheres position)
+        # OPTIMIZATION: witness_local is [0,0,0], so rotating it does nothing!
+        # T2_avg × [0,0,0] = just translation t2_avg_trans
+        # Then T1_corrected × result requires full transform
+        p_after_t2_avg = t2_avg_trans  # Rotation of origin is still origin
         p1 = transform_point_quat(p_after_t2_avg, t1_corr_trans, t1_corr_quat)
 
-        # 2. Compute p2 = T1_raw * T2_measured * p_local (where the witness actually IS)
-        # First: T2_measured * p_local
-        p_after_t2_meas = transform_point_quat(
-            self.witness_local, t2_meas_trans, t2_meas_quat
-        )
-        # Then: T1_raw * result
-        p2 = transform_point_quat(p_after_t2_meas, t1_raw_trans, t1_raw_quat)
+        # 2. Compute p2 = T3_measured × p_local (ground truth spheres position, precomputed)
+        # OPTIMIZATION: witness_local is [0,0,0], so T3 × [0,0,0] = just translation
+        p2 = t3_meas_trans
 
         # 3. Geometric consistency loss (mean + percentile for robustness)
         geo_distances = torch.norm(p1 - p2, dim=1)
@@ -163,8 +157,10 @@ class RigidTransformConsistencyLoss(nn.Module):
         for i, (percentile, _) in enumerate(config.error_percentiles):
             metrics[f"geo_p{percentile}"] = geo_percentiles[i].item()
 
-        # Also compute baseline deviation (raw T1 with T2_avg vs raw T1 with T2_measured)
+        # Also compute baseline deviation (raw T1 with T2_avg vs T3_measured)
         # This shows what the deviation would be WITHOUT correction
+        # p_raw = T1_raw × T2_avg × p_local (baseline prediction using raw input)
+        # OPTIMIZATION: p_after_t2_avg already computed above (= t2_avg_trans)
         p_raw_avg = transform_point_quat(p_after_t2_avg, t1_raw_trans, t1_raw_quat)
         raw_distances = torch.norm(p_raw_avg - p2, dim=1)
         metrics["target_transform_deviation"] = raw_distances.mean().item()

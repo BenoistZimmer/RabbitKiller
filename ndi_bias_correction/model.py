@@ -73,37 +73,28 @@ class BiasCorrectionNetwork(nn.Module):
             if module.bias is not None:
                 nn.init.zeros_(module.bias)
             
-            # Initialize final layer to output exactly zero (identity transform)
+            # Initialize final layer to output identity (no correction)
+            # Translation: [0, 0, 0] (no position correction)
+            # Axis-angle: [0, 0, 0] (no rotation correction)
             # This makes the network start at baseline performance
             if i == len(linear_layers) - 1:  # Last Linear layer
                 nn.init.zeros_(module.weight)  # Zero weights = zero output
-                nn.init.zeros_(module.bias)    # Zero bias
+                if module.bias is not None:
+                    # Bias outputs [Tx, Ty, Tz, Rx, Ry, Rz] = [0, 0, 0, 0, 0, 0]
+                    nn.init.zeros_(module.bias)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """Forward pass through the network.
 
-        TODO: precise here input size after the dataset is fixed
         Args:
             x: Input tensor of shape (batch_size, input_size)
 
         Returns:
-            Output tensor of shape (batch_size, 7) - [Tx, Ty, Tz, Qw, Qx, Qy, Qz]
-            Quaternion is normalized to unit length.
+            Output tensor of shape (batch_size, 6) - [Tx, Ty, Tz, Rx, Ry, Rz]
+            where Tx/Ty/Tz are translation corrections (mm) and
+            Rx/Ry/Rz are rotation corrections in axis-angle representation (radians)
         """
-        output = self.network(x)
-
-        # Split into translation and quaternion
-        translation = output[:, :3]
-        quaternion = output[:, 3:]
-
-        # Normalize quaternion to unit length
-        quat_norm = torch.norm(quaternion, dim=1, keepdim=True)
-        quaternion_normalized = quaternion / (
-            quat_norm + config.eps_model
-        )  # Add epsilon to avoid division by zero
-
-        # Concatenate back
-        return torch.cat([translation, quaternion_normalized], dim=1)
+        return self.network(x)
 
     def get_architecture_summary(self) -> str:
         """Get a string summary of the network architecture to print it at startup.
